@@ -319,6 +319,12 @@ public class BrushSource extends ModuleDecompile {
                 int decimals = config.vmfDoubleScale;
 
                 boolean rotated = angles != null && (angles.x() != 0 || angles.y() != 0 || angles.z() != 0);
+                // Candidates in preference order: winding triples, widest first,
+                // then basis triangles on the stored plane. The first one whose
+                // text gives the stored plane exactly wins. Otherwise the first
+                // one inside the vbsp epsilons, as before.
+                var candidates = new ArrayList<Vector3d[]>();
+                var sources = new ArrayList<HammerPlane.PlaneSource>();
                 for (HammerPlane.Triple triple : HammerPlane.widestTriples(wind)) {
                     if (!rotated) {
                         HammerPlane.Snap cheap = HammerPlane.snapPlane(triple.p0(), triple.p1(), triple.p2());
@@ -326,29 +332,38 @@ public class BrushSource extends ModuleDecompile {
                             continue;
                         }
                     }
-                    if (acceptTriple(triple.p0(), triple.p1(), triple.p2(), wind, storedPlane, origin, angles, decimals)) {
-                        p0 = place(triple.p0(), origin, angles);
-                        p1 = place(triple.p1(), origin, angles);
-                        p2 = place(triple.p2(), origin, angles);
-                        placed = place(wind, origin, angles);
-                        planeSource = HammerPlane.PlaneSource.WINDING;
+                    candidates.add(new Vector3d[] {triple.p0(), triple.p1(), triple.p2()});
+                    sources.add(HammerPlane.PlaneSource.WINDING);
+                }
+                for (Vector3d[] basis : HammerPlane.basisCandidates(wind, storedPlane)) {
+                    candidates.add(basis);
+                    sources.add(HammerPlane.PlaneSource.BASIS);
+                }
+                int chosen = -1;
+                int firstLoose = -1;
+                for (int c = 0; c < candidates.size(); c++) {
+                    Vector3d[] t = candidates.get(c);
+                    if (!acceptTriple(t[0], t[1], t[2], wind, storedPlane, origin, angles, decimals)) {
+                        continue;
+                    }
+                    if (exactTriple(t[0], t[1], t[2], storedPlane, origin, angles, decimals)) {
+                        chosen = c;
                         break;
                     }
-                }
-                if (planeSource == null) {
-                    // Every winding triple failed the text gate, so the basis is
-                    // tried even when a vertex triple passed the snap before
-                    // formatting. Longer edges come later and lose less to float32.
-                    for (Vector3d[] basis : HammerPlane.basisCandidates(wind, storedPlane)) {
-                        if (acceptTriple(basis[0], basis[1], basis[2], wind, storedPlane, origin, angles, decimals)) {
-                            p0 = place(basis[0], origin, angles);
-                            p1 = place(basis[1], origin, angles);
-                            p2 = place(basis[2], origin, angles);
-                            placed = place(wind, origin, angles);
-                            planeSource = HammerPlane.PlaneSource.BASIS;
-                            break;
-                        }
+                    if (firstLoose < 0) {
+                        firstLoose = c;
                     }
+                }
+                if (chosen < 0) {
+                    chosen = firstLoose;
+                }
+                if (chosen >= 0) {
+                    Vector3d[] t = candidates.get(chosen);
+                    p0 = place(t[0], origin, angles);
+                    p1 = place(t[1], origin, angles);
+                    p2 = place(t[2], origin, angles);
+                    placed = place(wind, origin, angles);
+                    planeSource = sources.get(chosen);
                 }
 
                 if (planeSource == null && recovered) {
@@ -597,6 +612,15 @@ public class BrushSource extends ModuleDecompile {
             rounded.add(HammerPlane.roundVertex(vertex));
         }
         return HammerPlane.checkFace(rounded, q0, q1, q2) == null;
+    }
+
+    private static boolean exactTriple(
+            Vector3d a, Vector3d b, Vector3d c,
+            DPlane storedPlane, Vector3d origin, Vector3d angles, int decimals
+    ) {
+        return HammerPlane.matchesWrittenExactly(
+                place(a, origin, angles), place(b, origin, angles), place(c, origin, angles),
+                storedPlane, origin, decimals);
     }
 
     private void notePlaneSource(HammerPlane.PlaneSource source, Vector3d angles, Vector3d origin) {

@@ -49,6 +49,10 @@ public final class HammerPlane {
     private static final double MIN_BASIS_EDGE = 64;
     /** {@code FLT_EPSILON}, added inside {@code VectorNormalize}. */
     private static final float FLT_EPSILON = Float.intBitsToFloat(0x34000000);
+    /** One float32 ulp near 1 is 1.2e-7; this allows a few. */
+    private static final float EXACT_NORMAL = 5e-7f;
+    /** About four ulps of a distance near 4096. */
+    private static final float EXACT_DIST = 2e-3f;
 
     private HammerPlane() {
     }
@@ -296,9 +300,34 @@ public final class HammerPlane {
             Vector3d p0, Vector3d p1, Vector3d p2,
             DPlane plane, Vector3d origin, int decimalPlaces
     ) {
+        return matches(writtenSnap(p0, p1, p2, origin, decimalPlaces), plane);
+    }
+
+    /**
+     * {@link #matchesWritten} with no slack: the written text gives the stored
+     * plane itself, not a plane inside the {@code FindFloatPlane} epsilons.
+     * vbsp keeps the first plane created inside those epsilons, so a side that
+     * only lands near the stored plane fixes that near value for every later
+     * side on the plane when it happens to be compiled first.
+     */
+    public static boolean matchesWrittenExactly(
+            Vector3d p0, Vector3d p1, Vector3d p2,
+            DPlane plane, Vector3d origin, int decimalPlaces
+    ) {
+        Snap snap = writtenSnap(p0, p1, p2, origin, decimalPlaces);
+        if (!matches(snap, plane)) {
+            return false;
+        }
+        return Math.abs((float) snap.normal.x() - plane.normal.x()) <= EXACT_NORMAL
+                && Math.abs((float) snap.normal.y() - plane.normal.y()) <= EXACT_NORMAL
+                && Math.abs((float) snap.normal.z() - plane.normal.z()) <= EXACT_NORMAL
+                && Math.abs((float) snap.dist - plane.dist) <= EXACT_DIST;
+    }
+
+    private static Snap writtenSnap(Vector3d p0, Vector3d p1, Vector3d p2, Vector3d origin, int decimalPlaces) {
         Snap snap = snapText(formatPlane(p0, p1, p2, decimalPlaces));
         if (snap == null) {
-            return false;
+            return null;
         }
         if (origin != null && (origin.x() != 0 || origin.y() != 0 || origin.z() != 0)) {
             float nx = (float) snap.normal.x();
@@ -310,7 +339,7 @@ public final class HammerPlane {
             float dist = (float) snap.dist - (nx * ox + ny * oy + nz * oz);
             snap = resnap(new Snap(snap.normal, dist));
         }
-        return matches(snap, plane);
+        return snap;
     }
 
     /**
