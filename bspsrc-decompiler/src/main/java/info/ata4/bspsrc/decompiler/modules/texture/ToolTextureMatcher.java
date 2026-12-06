@@ -121,22 +121,59 @@ public class ToolTextureMatcher {
     /// the same flags and surface property, but brush contents come from the
     /// author's material. A name whose definition contradicts the brush
     /// contents or surface flags was merged from another tool texture
-    /// (tools/toolsplayerclip on a CONTENTS_OPAQUE brush). Names without a
-    /// definition in this game's set cannot be checked and count as consistent.
+    /// (tools/toolsplayerclip on a CONTENTS_OPAQUE brush). Nodraw's flags are
+    /// a subset of toolsblocklight and toolsblock_los, so a nodraw name on an
+    /// OPAQUE|DETAIL or BLOCKLOS|DETAIL brush is the same merge: keeping it
+    /// recompiles the brush as SOLID. Names without a definition in this
+    /// game's set cannot be checked and count as consistent.
     public boolean isConsistent(String textureName, Set<BrushFlag> brushFlags, Set<SurfaceFlag> surfFlags) {
         if (textureName == null)
             return false;
-        ToolTextureDefinition definition = null;
-        for (var entry : toolTextureDefinitions.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase(textureName)) {
-                definition = entry.getValue();
-                break;
-            }
-        }
+        ToolTextureDefinition definition = definitionFor(textureName);
         if (definition == null)
             return true;
-        return matchesRequirements(definition.getBrushFlagsRequirements(), brushFlags)
-                && matchesRequirements(definition.getSurfaceFlagsRequirements(), surfFlags);
+        if (!matchesRequirements(definition.getBrushFlagsRequirements(), brushFlags)
+                || !matchesRequirements(definition.getSurfaceFlagsRequirements(), surfFlags)) {
+            return false;
+        }
+        boolean ignoreSurfaceFlags = surfFlags == null;
+        int storedScore = scoreOf(definition, ignoreSurfaceFlags);
+        int best = bestScore(textureName, brushFlags, surfFlags, ignoreSurfaceFlags);
+        return storedScore >= best;
+    }
+
+    private ToolTextureDefinition definitionFor(String textureName) {
+        for (var entry : toolTextureDefinitions.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(textureName))
+                return entry.getValue();
+        }
+        return null;
+    }
+
+    /// Highest score among definitions fixToolTexture would consider for this
+    /// stored name. A higher score is a more specific tool texture that shares
+    /// the surface property CompactTexinfos was allowed to merge.
+    private int bestScore(
+            String originalTextureName,
+            Set<BrushFlag> brushFlags,
+            Set<SurfaceFlag> surfFlags,
+            boolean ignoreSurfaceFlags
+    ) {
+        boolean isClip = brushFlags.contains(BrushFlag.CONTENTS_PLAYERCLIP)
+                || brushFlags.contains(BrushFlag.CONTENTS_MONSTERCLIP);
+        return toolTextureDefinitions.entrySet().stream()
+                .filter(ttEntry -> (isClip && clipOptimization) || matchesSurfaceProperty(ttEntry.getValue(), originalTextureName))
+                .filter(ttEntry -> matchesRequirements(ttEntry.getValue().getBrushFlagsRequirements(), brushFlags))
+                .filter(ttEntry -> (isClip && clipOptimization) || matchesRequirements(ttEntry.getValue().getSurfaceFlagsRequirements(), surfFlags))
+                .mapToInt(entry -> scoreOf(entry.getValue(), ignoreSurfaceFlags))
+                .max()
+                .orElse(0);
+    }
+
+    private static int scoreOf(ToolTextureDefinition definition, boolean ignoreSurfaceFlags) {
+        int brushFlagRequirements = definition.getBrushFlagsRequirements().size();
+        int surfaceFlagRequirements = definition.getSurfaceFlagsRequirements().size();
+        return brushFlagRequirements + (ignoreSurfaceFlags ? 0 : surfaceFlagRequirements);
     }
 
     public static boolean isNodraw(String textureName) {
@@ -181,9 +218,6 @@ public class ToolTextureMatcher {
     /// 
     /// @return score, where bigger is a better fit
     private static int ttDefinitionScore(Map.Entry<String, ToolTextureDefinition> ttEntry, boolean ignoreSurfaceFlags) {
-        ToolTextureDefinition definition = ttEntry.getValue();
-        int brushFlagRequirements = definition.getBrushFlagsRequirements().size();
-        int surfaceFlagRequirements = definition.getSurfaceFlagsRequirements().size();
-        return brushFlagRequirements + (ignoreSurfaceFlags ? 0 : surfaceFlagRequirements);
+        return scoreOf(ttEntry.getValue(), ignoreSurfaceFlags);
     }
 }
