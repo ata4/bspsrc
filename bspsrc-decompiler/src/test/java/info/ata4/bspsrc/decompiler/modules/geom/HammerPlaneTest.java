@@ -167,6 +167,25 @@ class HammerPlaneTest {
     }
 
     @Test
+    void collapsedFanSideStillSnapsBack() {
+        DPlane plane = new DPlane();
+        plane.normal = new Vector3f(
+                Float.parseFloat("0.6969951"),
+                Float.parseFloat("0.55759263"),
+                Float.parseFloat("0.45087516")
+        );
+        plane.dist = Float.parseFloat("954.433");
+        plane.type = 3;
+
+        Vector3d[] points = HammerPlane.basisOnPlane(plane);
+
+        assertTrue(points != null);
+        assertTrue(points[0].sub(points[1]).length() >= 64 - 0.02);
+        assertTrue(HammerPlane.matchesWritten(points[0], points[1], points[2], plane, null, 8));
+        assertNull(HammerPlane.checkFace(List.of(points[0], points[1], points[2]), points[0], points[1], points[2]));
+    }
+
+    @Test
     void shortEdgeFailsCheckFace() {
         var p0 = new Vector3d(0, 0, 0);
         var p1 = new Vector3d(0.05, 0, 0);
