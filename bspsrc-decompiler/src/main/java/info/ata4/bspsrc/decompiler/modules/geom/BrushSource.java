@@ -597,7 +597,11 @@ public class BrushSource extends ModuleDecompile {
             texture.texture = config.faceTexture;
         }
 
-        int sideID = vmfmeta.getUID();
+        var origFace = brushSideFaceMapper.getOrigFaceIndex(ibrushside);
+        int sideID = vmfmeta.takeStoredId(origFace.map(vmfmeta::storedIdForOrigFace).orElse(-1));
+        if (sideID < 0) {
+            sideID = vmfmeta.getUID();
+        }
 
         // add side id to cubemap side list
         if (texdata != null) {
@@ -607,7 +611,7 @@ public class BrushSource extends ModuleDecompile {
         // map brush side index to brush side ID
         brushSideToID.put(ibrushside, sideID);
 
-        int smoothingGroups = brushSideFaceMapper.getOrigFaceIndex(ibrushside)
+        int smoothingGroups = origFace
                 .map(bsp.origFaces::get)
                 .map(dFace -> dFace.smoothingGroups)
                 .orElse(0);

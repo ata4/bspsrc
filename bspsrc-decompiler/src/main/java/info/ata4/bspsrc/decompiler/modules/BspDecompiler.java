@@ -112,6 +112,7 @@ public class BspDecompiler extends ModuleDecompile {
             vmfmeta.writeCameras();
         }
 
+        L.info("face_ids restored={}", vmfmeta.getStoredIdsUsed());
         L.info("uv_invalid sides={}", brushsrc.getUvInvalidSides());
         L.info("plane_exact exact={} loose={}", brushsrc.getPlaneExact(), brushsrc.getPlaneLoose());
     }

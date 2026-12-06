@@ -307,7 +307,14 @@ public class FaceSource extends ModuleDecompile {
             writer.end("bspsrc_debug");
         }
 
-        int sideID = vmfmeta.getUID();
+        int storedId = orig ? vmfmeta.storedIdForOrigFace(iface) : vmfmeta.storedIdForFace(iface);
+        if (orig && storedId < 0) {
+            storedId = vmfmeta.storedIdForDispOrigFace(iface);
+        }
+        int sideID = vmfmeta.takeStoredId(storedId);
+        if (sideID < 0) {
+            sideID = vmfmeta.getUID();
+        }
 
         // map face index to brush side ID
         if (orig) {
