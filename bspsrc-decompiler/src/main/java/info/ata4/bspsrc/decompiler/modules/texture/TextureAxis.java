@@ -21,15 +21,16 @@ public class TextureAxis {
 
     public final Vector3d axis;
     public final double tw;
-    public final int shift;
+    /** Texel shift. VBSP stores this as a float; rounding it to int moves the texture. */
+    public final double shift;
 
-    public TextureAxis(Vector3d axis, int shift, double tw) {
+    public TextureAxis(Vector3d axis, double shift, double tw) {
         this.axis = axis;
         this.tw = tw;
         this.shift = shift;
     }
 
-    public TextureAxis(double x, double y, double z, int shift, double tw) {
+    public TextureAxis(double x, double y, double z, double shift, double tw) {
         this.axis = new Vector3d(x, y, z);
         this.tw = tw;
         this.shift = shift;

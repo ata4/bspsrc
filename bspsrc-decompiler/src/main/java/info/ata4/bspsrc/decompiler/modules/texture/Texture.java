@@ -20,4 +20,8 @@ public class Texture {
     public TextureAxis u = new TextureAxis(1, 0, 0);
     public TextureAxis v = new TextureAxis(0, 1, 0);
     public int lmscale = 16;
+    /** Written uaxis text. Null lets VmfWriter format at its configured precision. */
+    public String uText;
+    /** Written vaxis text. Null lets VmfWriter format at its configured precision. */
+    public String vText;
 }

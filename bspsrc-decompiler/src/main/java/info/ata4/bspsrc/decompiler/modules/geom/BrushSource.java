@@ -17,6 +17,7 @@ import info.ata4.bspsrc.decompiler.modules.BspProtection;
 import info.ata4.bspsrc.decompiler.modules.ModuleDecompile;
 import info.ata4.bspsrc.decompiler.modules.VmfMeta;
 import info.ata4.bspsrc.decompiler.modules.texture.Texture;
+import info.ata4.bspsrc.decompiler.modules.texture.TextureAxisText;
 import info.ata4.bspsrc.decompiler.modules.texture.TextureBuilder;
 import info.ata4.bspsrc.decompiler.modules.texture.TextureSource;
 import info.ata4.bspsrc.decompiler.modules.texture.ToolTexture;
@@ -83,6 +84,8 @@ public class BrushSource extends ModuleDecompile {
     // Loose sides whose triple was chosen because the plane table resolved it
     // to the stored plane. Own-exact sides are not counted here.
     private int planeTableRescued;
+    // Sides whose written texture text did not land in the stored texture and lightmap buckets.
+    private int uvInvalidSides;
     private final VbspPlaneTable planeTable = new VbspPlaneTable();
 
     public int getHammerInvalidSides() {
@@ -115,6 +118,10 @@ public class BrushSource extends ModuleDecompile {
 
     public int getPlaneTableRescued() {
         return planeTableRescued;
+    }
+
+    public int getUvInvalidSides() {
+        return uvInvalidSides;
     }
 
     public BrushSource(
@@ -513,11 +520,13 @@ public class BrushSource extends ModuleDecompile {
         
         // build texture
         Texture texture = null;
+        boolean authoredUv = false;
         if (texname != null) {
             var usedTexname = config.fixCubemapTextures
                     ? texsrc.getFixedTextureNames().get(texdata.texname)
                     : texname;
             texture = TextureBuilder.buildFromTexinfo(texinfo, texdata, usedTexname, origin, angles, normal);
+            authoredUv = texture != null;
         }
         if (texture == null)
             texture = TextureBuilder.buildFromNormal(normal, ToolTexture.SKIP);
@@ -541,6 +550,28 @@ public class BrushSource extends ModuleDecompile {
         }
         if (config.nodrawInvisibleSides && noFaceForSide && fixedToolTexture == null) {
             texture = TextureBuilder.buildFromNormal(normal, ToolTexture.NODRAW);
+            authoredUv = false;
+        }
+        // Rotated instance brushes are written in the entity frame. The stored
+        // rows are model-space, so the text gate would compare the wrong vectors.
+        if (authoredUv && !rotated(angles)) {
+            var written = TextureAxisText.prepare(
+                    texture.u,
+                    texture.v,
+                    texinfo.textureVecsTexels[0],
+                    texinfo.textureVecsTexels[1],
+                    texinfo.lightmapVecsLuxels[0],
+                    texinfo.lightmapVecsLuxels[1],
+                    texture.lmscale,
+                    origin,
+                    config.vmfDoubleScaleTextureAxes,
+                    config.vmfDoubleScaleTextureScale);
+            texture.uText = written.uText();
+            texture.vText = written.vText();
+            if (!written.matched()) {
+                uvInvalidSides++;
+                L.warn("uv_invalid brush {} side {}", ibrush, ibrushside);
+            }
         }
 
         // set custom face texture string
@@ -625,6 +656,10 @@ public class BrushSource extends ModuleDecompile {
 
     public boolean writeModel(int imodel) {
         return writeModel(imodel);
+    }
+
+    private static boolean rotated(Vector3d angles) {
+        return angles != null && (angles.x() != 0 || angles.y() != 0 || angles.z() != 0);
     }
 
     public int getWorldbrushes() {

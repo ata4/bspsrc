@@ -111,6 +111,8 @@ public class BspDecompiler extends ModuleDecompile {
         if (config.writeCameras) {
             vmfmeta.writeCameras();
         }
+
+        L.info("uv_invalid sides={}", brushsrc.getUvInvalidSides());
     }
 
     private void checkProtection() {

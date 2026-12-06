@@ -214,8 +214,8 @@ public class TextureBuilder {
         }
 
         return new Axes(
-                new TextureAxis(uaxis, (int) Math.round(ushift), utw),
-                new TextureAxis(vaxis, (int) Math.round(vshift), vtw)
+                new TextureAxis(uaxis, ushift, utw),
+                new TextureAxis(vaxis, vshift, vtw)
         );
     }
 
