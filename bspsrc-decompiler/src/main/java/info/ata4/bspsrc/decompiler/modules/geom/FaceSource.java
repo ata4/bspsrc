@@ -478,9 +478,13 @@ public class FaceSource extends ModuleDecompile {
     }
 
     public void writeAreaportal(int portalKey) {
+        writeAreaportal(portalKey, null);
+    }
+
+    public void writeAreaportal(int portalKey, Vector3d origin) {
         for (DAreaportal ap : bsp.areaportals) {
             if (ap.portalKey == portalKey) {
-                writeAreaportal(ap);
+                writeAreaportal(ap, origin);
                 // write only once, even though there are two DAreaportal's with
                 // that key, their geometries are identical
                 return;
@@ -490,7 +494,14 @@ public class FaceSource extends ModuleDecompile {
     }
 
     public void writeAreaportal(DAreaportal ap) {
+        writeAreaportal(ap, null);
+    }
+
+    public void writeAreaportal(DAreaportal ap, Vector3d origin) {
         Winding wind = windingFactory.fromAreaportal(bsp, ap);
+        if (origin != null) {
+            wind = wind.translate(origin);
+        }
         // TODO: extrude polygon in the correct direction, currently it seems to be random?
         writePolygon(wind, ToolTexture.AREAPORTAL, true);
     }

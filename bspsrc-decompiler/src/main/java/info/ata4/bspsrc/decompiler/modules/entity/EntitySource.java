@@ -146,6 +146,18 @@ public class EntitySource extends ModuleDecompile {
         // TODO: Maybe for some entities we don't want to bake the rotation. Perhaps consider whitelist of entities
         // we bake rotation for
         boolean fixEntityRot = config.fixEntityRot;
+        // The brush named by a window's target is drawn again with the window's
+        // own angles. Baking that brush would rotate it twice.
+        Set<String> areaportalWindowTargets = new HashSet<>();
+        for (Entity candidate : bsp.entities) {
+            if (!"func_areaportalwindow".equals(candidate.getClassName())) {
+                continue;
+            }
+            String target = candidate.getValue("target");
+            if (target != null && !target.isEmpty()) {
+                areaportalWindowTargets.add(target.toLowerCase(Locale.ROOT));
+            }
+        }
 
 	    // Initialise visgroup colors
         VmfMeta.Visgroup reallocatedVg = vmfmeta
@@ -190,8 +202,11 @@ public class EntitySource extends ModuleDecompile {
             }
 
             // these two classes need special attention
+            final boolean isAreaportalWindow = className.equals("func_areaportalwindow");
             final boolean isAreaportal = className.startsWith("func_areaportal");
             final boolean isOccluder = className.equals("func_occluder");
+            final boolean areaportalWindowTarget = ent.getTargetName() != null
+                    && areaportalWindowTargets.contains(ent.getTargetName().toLowerCase(Locale.ROOT));
 
             // areaportals and occluders don't have a "model" key, take that
             // into account
@@ -339,7 +354,7 @@ public class EntitySource extends ModuleDecompile {
                 String value = kv.getValue();
 
                 // skip angles for models and world brushes when fixing rotation
-                if (key.equals("angles") && modelNum >= 0 && fixEntityRot) {
+                if (key.equals("angles") && skipBakedAnglesKey(fixEntityRot, modelNum, areaportalWindowTarget)) {
                     continue;
                 }
 
@@ -358,8 +373,12 @@ public class EntitySource extends ModuleDecompile {
                     continue;
                 }
 
-                // don't write angles and origin for portals and occluders
-                if ((isAreaportal || isOccluder) && (key.equals("angles") || key.equals("origin"))) {
+                // Areaportal and occluder brushes are moved to the world after vbsp
+                // subtracts origin, so those keys must stay off. A window keeps
+                // its own keys: the client draws the target brush with them.
+                // Nothing is written when the BSP entity has no such key.
+                if (((isAreaportal && !isAreaportalWindow) || isOccluder)
+                        && (key.equals("angles") || key.equals("origin"))) {
                     continue;
                 }
 
@@ -382,7 +401,13 @@ public class EntitySource extends ModuleDecompile {
 
             // use origin for brush entities
             var origin = Vector3d.fromFloat(ent.getOrigin());
-            var angles = fixEntityRot ? Vector3d.fromFloat(ent.getAngles()) : null;
+            var angles = bakeBrushRotation(fixEntityRot, modelNum, areaportalWindowTarget)
+                    ? Vector3d.fromFloat(ent.getAngles())
+                    : null;
+            // vbsp subtracts a non-zero origin and then moves the areaportal
+            // brush to the world without adding it back. Write that brush
+            // already shifted by +origin. Angles do not rotate it.
+            Vector3d portalOrigin = areaportalBrushOrigin(className, ent.getOrigin());
 
             // write model brushes
             if (modelNum > 0) {
@@ -395,10 +420,10 @@ public class EntitySource extends ModuleDecompile {
                 if (isAreaportal && portalNum >= 0) {
                     var reallocatedIBrush = areaportalReallocationData.mapping().get(portalNum);
                     if (config.brushMode == BrushMode.BRUSHPLANES && reallocatedIBrush != null) {
-                        brushsrc.writeBrush(reallocatedIBrush);
+                        brushsrc.writeBrush(reallocatedIBrush, portalOrigin, null);
                         visgroups.add(reallocatedAreaportalVg);
                     } else {
-                        facesrc.writeAreaportal(portalNum);
+                        facesrc.writeAreaportal(portalNum, portalOrigin);
                         visgroups.add(rebuildAreaportalVg);
                     }
 
@@ -829,6 +854,38 @@ public class EntitySource extends ModuleDecompile {
         writer.put("sides", sides);
         writer.put("origin", "0 0 0");
         writer.end("entity");
+    }
+
+    /** Window entities keep the origin and angles stored on that entity. */
+    static boolean writesAreaportalTransform(String className) {
+        return "func_areaportalwindow".equals(className);
+    }
+
+    /**
+     * {@code --rotfix} drops the angles key of a brush entity. The brush a
+     * window names with {@code target} is exempt: the window rotates it again.
+     */
+    static boolean skipBakedAnglesKey(boolean fixEntityRot, int modelNum, boolean areaportalWindowTarget) {
+        return fixEntityRot && modelNum >= 0 && !areaportalWindowTarget;
+    }
+
+    /** {@code --rotfix} bakes angles into brush geometry. Window targets stay unbaked. */
+    static boolean bakeBrushRotation(boolean fixEntityRot, int modelNum, boolean areaportalWindowTarget) {
+        return fixEntityRot && modelNum > 0 && !areaportalWindowTarget;
+    }
+
+    /**
+     * Origin passed to the window's own areaportal brush. vbsp subtracts it
+     * only when it is present and not zero. Other classes are not shifted.
+     */
+    static Vector3d areaportalBrushOrigin(String className, Vector3f origin) {
+        if (!writesAreaportalTransform(className) || origin == null) {
+            return null;
+        }
+        if (origin.x() == 0 && origin.y() == 0 && origin.z() == 0) {
+            return null;
+        }
+        return Vector3d.fromFloat(origin);
     }
 
     /**
