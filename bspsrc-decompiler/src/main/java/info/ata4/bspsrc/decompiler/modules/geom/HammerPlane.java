@@ -573,6 +573,54 @@ public final class HammerPlane {
         return matches(snapPlane(raw[0], raw[1], raw[2]), plane) ? raw : null;
     }
 
+    /**
+     * Basis triangles on {@code plane} at growing edge lengths, each rounded and
+     * raw, that pass the float32 snap. vbsp reads the written points as float32;
+     * near 4096 a coordinate carries about 0.0005 of error, so a 64-unit edge
+     * can move the normal past the 1e-5 match. A longer edge on the same plane
+     * keeps the plane and shrinks that error. The caller still runs the text gate.
+     */
+    public static List<Vector3d[]> basisCandidates(List<Vector3d> winding, DPlane plane) {
+        var out = new ArrayList<Vector3d[]>();
+        if (winding == null || winding.isEmpty() || plane == null || plane.normal == null) {
+            return out;
+        }
+        Vector3d normal = plane.normal.toDouble();
+        if (normal.length() < 1e-12) {
+            return out;
+        }
+        normal = normal.normalize();
+        Vector3d anchor = winding.get(0);
+        anchor = anchor.sub(normal.scalar(normal.dot(anchor) - plane.dist));
+        Vector3d fallback = Math.abs(normal.z()) < 0.9 ? Vector3d.BASE_VECTOR_Z : Vector3d.BASE_VECTOR_X;
+        Vector3d u = normal.cross(fallback);
+        if (u.length() < 1e-8) {
+            u = normal.cross(Vector3d.BASE_VECTOR_Y);
+        }
+        if (u.length() < 1e-8) {
+            return out;
+        }
+        u = u.normalize();
+        Vector3d v = normal.cross(u).normalize();
+        double fit = Math.min(fitScale(anchor, u), fitScale(anchor, v));
+        double first = Math.max(MIN_BASIS_EDGE, windingExtent(winding));
+        for (double scale : new double[] {first, 256, 1024, 4096, fit}) {
+            scale = Math.min(scale, fit);
+            if (scale < 1) {
+                continue;
+            }
+            Vector3d[] raw = {anchor.add(u.scalar(scale)), anchor, anchor.add(v.scalar(scale))};
+            Vector3d[] rounded = {roundVertex(raw[0]), roundVertex(raw[1]), roundVertex(raw[2])};
+            if (matches(snapPlane(rounded[0], rounded[1], rounded[2]), plane)) {
+                out.add(rounded);
+            }
+            if (matches(snapPlane(raw[0], raw[1], raw[2]), plane)) {
+                out.add(raw);
+            }
+        }
+        return out;
+    }
+
     private static double windingExtent(List<Vector3d> winding) {
         double extent = 0;
         int count = winding.size();
