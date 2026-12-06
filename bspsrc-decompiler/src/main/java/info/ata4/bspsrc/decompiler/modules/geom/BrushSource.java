@@ -605,7 +605,7 @@ public class BrushSource extends ModuleDecompile {
 
         // add side id to cubemap side list
         if (texdata != null) {
-            texsrc.addBrushSideID(texdata.texname, sideID);
+            texsrc.addBrushSideID(texdata.texname, sideID, windingCenter(wind), normal);
         }
 
         // map brush side index to brush side ID
@@ -678,6 +678,21 @@ public class BrushSource extends ModuleDecompile {
 
     public boolean writeModel(int imodel) {
         return writeModel(imodel);
+    }
+
+    private static Vector3d windingCenter(Winding wind) {
+        if (wind == null || wind.isEmpty()) {
+            return null;
+        }
+        double x = 0, y = 0, z = 0;
+        int n = 0;
+        for (Vector3d v : wind) {
+            x += v.x();
+            y += v.y();
+            z += v.z();
+            n++;
+        }
+        return new Vector3d(x / n, y / n, z / n);
     }
 
     private static boolean rotated(Vector3d angles) {

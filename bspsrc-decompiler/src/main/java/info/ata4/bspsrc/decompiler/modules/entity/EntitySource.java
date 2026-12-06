@@ -900,6 +900,10 @@ public class EntitySource extends ModuleDecompile {
     /**
      * Writes all env_cubemap entities
      */
+    private static final int MAX_SIDES_VALUE_LENGTH = 511;
+    private int cubemapSidesWritten;
+    private int cubemapSidesDropped;
+
     public void writeCubemaps() {
         L.info("Writing env_cubemaps");
 
@@ -912,26 +916,39 @@ public class EntitySource extends ModuleDecompile {
             writer.put("origin", cm.origin[0], cm.origin[1], cm.origin[2]);
             writer.put("cubemapsize", cm.size);
 
-            // FIXME: results are too bad, find a better way
             Set<Integer> sideList = texsrc.getBrushSidesForCubemap(i);
 
-            if (sideList != null) {
-                int cmSides = sideList.size();
-
-                if (cmSides > config.maxCubemapSides) {
-                    L.trace("Cubemap {} has too many sides: {}", i, sideList);
+            // The list holds only sides vbsp would not assign to this cubemap
+            // by itself (TextureSource.addBrushSideID). Hammer keeps a value of
+            // at most 511 characters (KEYVALUE_MAX_VALUE_LENGTH 512,
+            // fgdlib/wckeyvalues.h) and vbsp's chunk reader 1023
+            // (chunkfile.h); a longer value hung vbsp on load. Sides past the
+            // limit fall back to the nearest-cubemap rule and are counted.
+            if (sideList != null && !sideList.isEmpty()) {
+                var text = new StringBuilder();
+                int dropped = 0;
+                for (int side : new TreeSet<>(sideList)) {
+                    String token = String.valueOf(side);
+                    int extra = (text.length() == 0 ? 0 : 1) + token.length();
+                    if (text.length() + extra > MAX_SIDES_VALUE_LENGTH) {
+                        dropped++;
+                        continue;
+                    }
+                    if (text.length() > 0) {
+                        text.append(' ');
+                    }
+                    text.append(token);
                 }
-
-                // write list of brush sides that use this cubemap
-                if (cmSides > 0 && cmSides < config.maxCubemapSides) {
-                    writer.put("sides", sideList.stream()
-                        .map(String::valueOf)
-                        .collect(Collectors.joining(" ")));
+                cubemapSidesWritten += sideList.size() - dropped;
+                cubemapSidesDropped += dropped;
+                if (text.length() > 0) {
+                    writer.put("sides", text.toString());
                 }
             }
 
             writer.end("entity");
         }
+        L.info("cubemap_sides written={} dropped={}", cubemapSidesWritten, cubemapSidesDropped);
     }
 
     /**
