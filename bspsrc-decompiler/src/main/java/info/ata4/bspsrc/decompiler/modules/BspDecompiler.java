@@ -113,6 +113,7 @@ public class BspDecompiler extends ModuleDecompile {
         }
 
         L.info("uv_invalid sides={}", brushsrc.getUvInvalidSides());
+        L.info("plane_exact exact={} loose={}", brushsrc.getPlaneExact(), brushsrc.getPlaneLoose());
     }
 
     private void checkProtection() {

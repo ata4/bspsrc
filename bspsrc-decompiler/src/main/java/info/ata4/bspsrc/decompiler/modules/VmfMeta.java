@@ -33,7 +33,9 @@ public class VmfMeta extends ModuleDecompile {
     // logger
     private static final Logger L = LogManager.getLogger();
 
-    private final Random random = new Random();
+    // Fixed seed: visgroup colours are created in a fixed order, so the same
+    // BSP gives the same VMF bytes.
+    private final Random random = new Random(0x5EEDL);
 
     // UID mappings
     private Map<Integer, Integer> faceUIDs = new HashMap<>();

@@ -81,6 +81,8 @@ public class BrushSource extends ModuleDecompile {
     private int planeSourceStock;
     private int planeSourceRotated;
     private int planeSourceTranslated;
+    private int planeExact;
+    private int planeLoose;
     // Loose sides whose triple was chosen because the plane table resolved it
     // to the stored plane. Own-exact sides are not counted here.
     private int planeTableRescued;
@@ -94,6 +96,14 @@ public class BrushSource extends ModuleDecompile {
 
     public int getHammerInvalidBrushes() {
         return hammerInvalidBrushes;
+    }
+
+    public int getPlaneExact() {
+        return planeExact;
+    }
+
+    public int getPlaneLoose() {
+        return planeLoose;
     }
 
     public int getPlaneSourceWinding() {
@@ -391,6 +401,14 @@ public class BrushSource extends ModuleDecompile {
                     }
                     if (firstLoose < 0) {
                         firstLoose = c;
+                    }
+                }
+                if (chosen >= 0) {
+                    planeExact++;
+                } else if (tableHit < 0 && firstLoose >= 0) {
+                    planeLoose++;
+                    if (config.debug) {
+                        L.warn("plane_loose brush {} side {}", ibrush, i);
                     }
                 }
                 if (chosen < 0 && tableHit >= 0) {
