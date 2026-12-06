@@ -299,6 +299,13 @@ public class BrushSource extends ModuleDecompile {
                 if (HammerPlane.isAxialCap(storedPlane, wind.getArea())) {
                     throw new BrushSideException("zero-area axial bevel");
                 }
+                // AddBrushBevels moves every axial side to the front. EmitBrushes
+                // appends the bounds planes it lacks, unmarked, at the end
+                // (writebsp.cpp). An unmarked axial side after a non-axial side
+                // is such a cap even when it cuts a sliver off the hull.
+                if (isTrailingCap(brush, i, storedPlane)) {
+                    throw new BrushSideException("trailing axial cap");
+                }
 
                 // The gate runs on the text that will be written, after rotation and origin.
                 // vbsp reads that text with sscanf "%f". A non-zero entity origin is then
@@ -641,6 +648,52 @@ public class BrushSource extends ModuleDecompile {
             throw new BrushSideException("invalid plane");
         }
         return plane;
+    }
+
+    private double writtenArea(DBrush brush, DBrushSide side) {
+        try {
+            return windingFactory.fromSide(bsp, brush, side).removeDegenerated().getArea();
+        } catch (RuntimeException ex) {
+            return 0;
+        }
+    }
+
+    /** Sign of the axis component of an axial plane (type 0-2). */
+    private static int axisSign(DPlane plane) {
+        float c = plane.type == 0 ? plane.normal.x() : plane.type == 1 ? plane.normal.y() : plane.normal.z();
+        return c > 0 ? 1 : -1;
+    }
+
+    /**
+     * vbsp counts a side as axial only when its normal is exactly a unit axis
+     * (map.cpp AddBrushBevels: {@code normal[axis] == dir}, plane type 0-2).
+     * The first such side per axis direction is moved to slots 0-5. A cap is
+     * an exactly axial side that comes after a non-axial side and repeats a
+     * direction an earlier side already holds.
+     */
+    private boolean isTrailingCap(DBrush brush, int sideOrdinal, DPlane plane) {
+        if (plane.type > 2) {
+            return false;
+        }
+        boolean afterNonAxial = false;
+        boolean directionTaken = false;
+        for (int j = 0; j < sideOrdinal; j++) {
+            DBrushSide earlier = bsp.brushSides.get(brush.fstside + j);
+            if (earlier.pnum < 0 || earlier.pnum >= bsp.planes.size()) {
+                continue;
+            }
+            DPlane other = bsp.planes.get(earlier.pnum);
+            if (other.type > 2) {
+                afterNonAxial = true;
+            } else if (!earlier.bevel && other.type == plane.type && axisSign(other) == axisSign(plane)
+                    && writtenArea(brush, earlier) > HammerPlane.AXIAL_CAP_AREA) {
+                // Only when that side is written. On one shipping brush the cap
+                // at x >= -64 cuts side 0 (x >= -64.032) to zero area, so side 0
+                // is dropped and the cap is the only -x bound left.
+                directionTaken = true;
+            }
+        }
+        return afterNonAxial && directionTaken;
     }
 
     private record PreparedSide(
