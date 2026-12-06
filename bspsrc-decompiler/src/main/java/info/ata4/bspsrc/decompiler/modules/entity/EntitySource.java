@@ -344,6 +344,10 @@ public class EntitySource extends ModuleDecompile {
                 entID = vmfmeta.getUID();
             }
 
+            // vbsp prepends keys, so the BSP lists them in reverse VMF order.
+            // A 3-component rendercolor sets alpha to 0; renderamt must follow it.
+            orderRenderAmtBeforeColor(ent);
+
             writer.start("entity");
             writer.put("id", entID);
 
@@ -889,6 +893,45 @@ public class EntitySource extends ModuleDecompile {
     }
 
     /**
+     * Puts {@code renderamt} immediately before {@code rendercolor}.
+     * vbsp's {@code SetKeyValue} prepends, so the compiled lump has the color
+     * first and the amount second. {@code V_StringToColor32} fills a missing
+     * alpha with 0, and the later amount restores it.
+     */
+    static void orderRenderAmtBeforeColor(Entity ent) {
+        String amt = ent.getValue("renderamt");
+        if (amt == null || !ent.hasKey("rendercolor")) {
+            return;
+        }
+        List<Map.Entry<String, String>> entries = new ArrayList<>(ent.getEntrySet());
+        int colorAt = -1;
+        int amtAt = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            String key = entries.get(i).getKey();
+            if (key.equals("rendercolor")) {
+                colorAt = i;
+            } else if (key.equals("renderamt")) {
+                amtAt = i;
+            }
+        }
+        if (amtAt >= 0 && colorAt == amtAt + 1) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : entries) {
+            ent.removeValue(entry.getKey());
+        }
+        for (Map.Entry<String, String> entry : entries) {
+            if (entry.getKey().equals("renderamt")) {
+                continue;
+            }
+            if (entry.getKey().equals("rendercolor")) {
+                ent.setValue("renderamt", amt);
+            }
+            ent.setValue(entry.getKey(), entry.getValue());
+        }
+    }
+
+    /**
      * Inverse of vbsp overlay.cpp, which stores {@code d * d} in float when
      * {@code d > 0} and {@code d} itself otherwise. Returns the float whose
      * float square is exactly {@code squared}, when one exists next to the
@@ -988,9 +1031,11 @@ public class EntitySource extends ModuleDecompile {
             }
 
             if (diffMod != null) {
+                // Same order as entity keys: amount, then color. vbsp reads
+                // these two by name for prop_static, so the lump is unchanged.
+                writer.put("renderamt", diffMod.a);
                 writer.put("rendercolor", String.format("%d %d %d",
                         diffMod.r, diffMod.g, diffMod.b));
-                writer.put("renderamt", diffMod.a);
             }
 
             if (pst instanceof DStaticPropV9 pst9) {
@@ -1015,9 +1060,9 @@ public class EntitySource extends ModuleDecompile {
                 // only write if it's set to anything other than default
                 if (pst11.diffuseModulation.rgba != -1) {
                     diffMod = pst11.diffuseModulation;
+                    writer.put("renderamt", diffMod.a);
                     writer.put("rendercolor", String.format("%d %d %d",
                             diffMod.r, diffMod.g, diffMod.b));
-                    writer.put("renderamt", diffMod.a);
                 }
             }
 
@@ -1230,6 +1275,9 @@ public class EntitySource extends ModuleDecompile {
             if (className.startsWith("info_player_")) {
                 createCamera(ent);
             }
+
+            // Worldspawn is written from this object before writeEntities.
+            orderRenderAmtBeforeColor(ent);
 
             // add hammerid to UID blacklist to make sure they're not generated
             // for anything else
