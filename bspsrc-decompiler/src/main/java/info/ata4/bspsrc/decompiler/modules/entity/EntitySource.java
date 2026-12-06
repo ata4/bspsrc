@@ -907,6 +907,11 @@ public class EntitySource extends ModuleDecompile {
     public void writeCubemaps() {
         L.info("Writing env_cubemaps");
 
+        // side lists that did not fit, written after all samples (see below)
+        List<int[]> overflowOrigins = new ArrayList<>();
+        List<Integer> overflowSizes = new ArrayList<>();
+        List<String> overflowSides = new ArrayList<>();
+
         for (int i = 0; i < bsp.cubemaps.size(); i++) {
             DCubemapSample cm = bsp.cubemaps.get(i);
 
@@ -922,33 +927,53 @@ public class EntitySource extends ModuleDecompile {
             // by itself (TextureSource.addBrushSideID). Hammer keeps a value of
             // at most 511 characters (KEYVALUE_MAX_VALUE_LENGTH 512,
             // fgdlib/wckeyvalues.h) and vbsp's chunk reader 1023
-            // (chunkfile.h); a longer value hung vbsp on load. Sides past the
-            // limit fall back to the nearest-cubemap rule and are counted.
+            // (chunkfile.h); a longer value hung vbsp on load. The rest goes
+            // to extra env_cubemaps at the same origin: vbsp names patched
+            // materials after the origin only (cubemap.cpp GeneratePatchedName),
+            // so those sides get the same material. Each extra entity adds one
+            // duplicate sample to the cubemap lump; a tie in
+            // Cubemap_FindClosestCubemap keeps the first, so the default
+            // assignment of other sides does not change.
             if (sideList != null && !sideList.isEmpty()) {
+                List<String> chunks = new ArrayList<>();
                 var text = new StringBuilder();
-                int dropped = 0;
                 for (int side : new TreeSet<>(sideList)) {
                     String token = String.valueOf(side);
                     int extra = (text.length() == 0 ? 0 : 1) + token.length();
-                    if (text.length() + extra > MAX_SIDES_VALUE_LENGTH) {
-                        dropped++;
-                        continue;
+                    if (text.length() > 0 && text.length() + extra > MAX_SIDES_VALUE_LENGTH) {
+                        chunks.add(text.toString());
+                        text.setLength(0);
                     }
                     if (text.length() > 0) {
                         text.append(' ');
                     }
                     text.append(token);
                 }
-                cubemapSidesWritten += sideList.size() - dropped;
-                cubemapSidesDropped += dropped;
-                if (text.length() > 0) {
-                    writer.put("sides", text.toString());
+                chunks.add(text.toString());
+                cubemapSidesWritten += sideList.size();
+                writer.put("sides", chunks.get(0));
+                for (int c = 1; c < chunks.size(); c++) {
+                    overflowOrigins.add(cm.origin);
+                    overflowSizes.add((int) cm.size);
+                    overflowSides.add(chunks.get(c));
                 }
             }
 
             writer.end("entity");
         }
-        L.info("cubemap_sides written={} dropped={}", cubemapSidesWritten, cubemapSidesDropped);
+
+        for (int i = 0; i < overflowSides.size(); i++) {
+            int[] origin = overflowOrigins.get(i);
+            writer.start("entity");
+            writer.put("id", vmfmeta.getUID());
+            writer.put("classname", "env_cubemap");
+            writer.put("origin", origin[0], origin[1], origin[2]);
+            writer.put("cubemapsize", overflowSizes.get(i));
+            writer.put("sides", overflowSides.get(i));
+            writer.end("entity");
+        }
+        L.info("cubemap_sides written={} dropped={} overflow_entities={}",
+                cubemapSidesWritten, cubemapSidesDropped, overflowSides.size());
     }
 
     /**
