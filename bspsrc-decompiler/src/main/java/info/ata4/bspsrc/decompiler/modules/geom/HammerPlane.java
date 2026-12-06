@@ -51,8 +51,6 @@ public final class HammerPlane {
     private static final float FLT_EPSILON = Float.intBitsToFloat(0x34000000);
     /** One float32 ulp near 1 is 1.2e-7; this allows a few. */
     private static final float EXACT_NORMAL = 5e-7f;
-    /** About four ulps of a distance near 4096. */
-    private static final float EXACT_DIST = 2e-3f;
 
     private HammerPlane() {
     }
@@ -321,7 +319,15 @@ public final class HammerPlane {
         return Math.abs((float) snap.normal.x() - plane.normal.x()) <= EXACT_NORMAL
                 && Math.abs((float) snap.normal.y() - plane.normal.y()) <= EXACT_NORMAL
                 && Math.abs((float) snap.normal.z() - plane.normal.z()) <= EXACT_NORMAL
-                && Math.abs((float) snap.dist - plane.dist) <= EXACT_DIST;
+                && Math.abs((float) snap.dist - plane.dist) <= exactDist(plane.dist);
+    }
+
+    /**
+     * Two float32 ulps of the stored distance. A fixed 2e-3 let sp_a2 side
+     * 404:8 through at 799.9717 against a stored 799.9723.
+     */
+    private static float exactDist(float dist) {
+        return 2f * Math.ulp(Math.max(Math.abs(dist), 1f));
     }
 
     private static Snap writtenSnap(Vector3d p0, Vector3d p1, Vector3d p2, Vector3d origin, int decimalPlaces) {
