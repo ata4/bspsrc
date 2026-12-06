@@ -21,6 +21,7 @@ import info.ata4.bspsrc.decompiler.modules.texture.TextureAxisText;
 import info.ata4.bspsrc.decompiler.modules.texture.TextureBuilder;
 import info.ata4.bspsrc.decompiler.modules.texture.TextureSource;
 import info.ata4.bspsrc.decompiler.modules.texture.ToolTexture;
+import info.ata4.bspsrc.decompiler.modules.texture.ToolTextureMatcher;
 import info.ata4.bspsrc.decompiler.util.BspTreeStats;
 import info.ata4.bspsrc.decompiler.util.OccluderMapper;
 import info.ata4.bspsrc.decompiler.util.Winding;
@@ -550,8 +551,11 @@ public class BrushSource extends ModuleDecompile {
             texture = TextureBuilder.buildFromNormal(normal, ToolTexture.SKIP);
         
         boolean noFaceForSide = brushSideFaceMapper.getOrigFaceIndex(ibrushside).isEmpty();
+        boolean toolsName = isToolsTexture(texture.texture);
         String fixedToolTexture = null;
-        if (config.fixToolTextures && noFaceForSide) {
+        // A tools/ material still has its name after CompactTexinfos when a face
+        // referenced that texinfo. Match those too. Visible world materials stay.
+        if (config.fixToolTextures && (noFaceForSide || toolsName)) {
             boolean isOccluderBrush = occReallocationData.isOccluderBrush(ibrush);
             boolean isOccluderBrushSide = occReallocationData.isOccluderBrushSide(ibrush, ibrushside - brush.fstside);
 
@@ -563,7 +567,11 @@ public class BrushSource extends ModuleDecompile {
                     texinfo == null ? null : texinfo.flags,
                     texsrc.getToolTextureMatcher()
             );
-            if (fixedToolTexture != null)
+            boolean keepNamedTool = toolsName
+                    && fixedToolTexture != null
+                    && ToolTextureMatcher.isNodraw(fixedToolTexture)
+                    && !ToolTextureMatcher.isNodraw(texture.texture);
+            if (fixedToolTexture != null && !keepNamedTool)
                 texture.texture = fixedToolTexture;
         }
         if (config.nodrawInvisibleSides && noFaceForSide && fixedToolTexture == null) {
@@ -701,6 +709,10 @@ public class BrushSource extends ModuleDecompile {
 
     public int getWorldbrushes() {
         return worldbrushes;
+    }
+
+    private static boolean isToolsTexture(String name) {
+        return name != null && name.regionMatches(true, 0, "tools/", 0, 6);
     }
 
     private static class DBrushModel {
