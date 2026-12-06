@@ -30,6 +30,7 @@ import info.ata4.bspsrc.lib.struct.DBrushSide;
 import info.ata4.bspsrc.lib.struct.DModel;
 import info.ata4.bspsrc.lib.struct.DPlane;
 import info.ata4.bspsrc.lib.vector.Vector3d;
+import info.ata4.bspsrc.lib.vector.Vector3f;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -319,9 +320,15 @@ public class BrushSource extends ModuleDecompile {
                 int decimals = config.vmfDoubleScale;
 
                 boolean rotated = angles != null && (angles.x() != 0 || angles.y() != 0 || angles.z() != 0);
+                // The written text is in world space. With baked entity rotation the
+                // stored plane is still in model space, so the gate compares against
+                // the rotated plane. Rotation keeps the distance. Without this the
+                // gate accepted a reversed triple whose world normal happened to equal
+                // the unrotated stored normal, leaving the brush open.
+                DPlane gatePlane = rotated ? rotatePlane(storedPlane, angles) : storedPlane;
                 // Candidates in preference order: winding triples, widest first,
-                // then basis triangles on the stored plane. The first one whose
-                // text gives the stored plane exactly wins. Otherwise the first
+                // then basis triangles on the model-space plane. The first one whose
+                // written text gives the gate plane exactly wins. Otherwise the first
                 // one inside the vbsp epsilons, as before.
                 var candidates = new ArrayList<Vector3d[]>();
                 var sources = new ArrayList<HammerPlane.PlaneSource>();
@@ -343,10 +350,10 @@ public class BrushSource extends ModuleDecompile {
                 int firstLoose = -1;
                 for (int c = 0; c < candidates.size(); c++) {
                     Vector3d[] t = candidates.get(c);
-                    if (!acceptTriple(t[0], t[1], t[2], wind, storedPlane, origin, angles, decimals)) {
+                    if (!acceptTriple(t[0], t[1], t[2], wind, gatePlane, origin, angles, decimals)) {
                         continue;
                     }
-                    if (exactTriple(t[0], t[1], t[2], storedPlane, origin, angles, decimals)) {
+                    if (exactTriple(t[0], t[1], t[2], gatePlane, origin, angles, decimals)) {
                         chosen = c;
                         break;
                     }
@@ -612,6 +619,20 @@ public class BrushSource extends ModuleDecompile {
             rounded.add(HammerPlane.roundVertex(vertex));
         }
         return HammerPlane.checkFace(rounded, q0, q1, q2) == null;
+    }
+
+    /**
+     * Model-space plane carried into world orientation by the baked entity
+     * rotation. Rotation about the model origin keeps the distance; the entity
+     * origin is removed later by {@link HammerPlane#matchesWritten}.
+     */
+    static DPlane rotatePlane(DPlane plane, Vector3d angles) {
+        Vector3d n = Vector3d.fromFloat(plane.normal).rotate(angles);
+        var out = new DPlane();
+        out.normal = new Vector3f((float) n.x(), (float) n.y(), (float) n.z());
+        out.dist = plane.dist;
+        out.type = plane.type;
+        return out;
     }
 
     private static boolean exactTriple(
