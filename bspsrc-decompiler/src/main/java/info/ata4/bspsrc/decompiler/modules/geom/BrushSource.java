@@ -80,6 +80,10 @@ public class BrushSource extends ModuleDecompile {
     private int planeSourceStock;
     private int planeSourceRotated;
     private int planeSourceTranslated;
+    // Loose sides whose triple was chosen because the plane table resolved it
+    // to the stored plane. Own-exact sides are not counted here.
+    private int planeTableRescued;
+    private final VbspPlaneTable planeTable = new VbspPlaneTable();
 
     public int getHammerInvalidSides() {
         return hammerInvalidSides;
@@ -107,6 +111,10 @@ public class BrushSource extends ModuleDecompile {
 
     public int getPlaneSourceTranslated() {
         return planeSourceTranslated;
+    }
+
+    public int getPlaneTableRescued() {
+        return planeTableRescued;
     }
 
     public BrushSource(
@@ -251,7 +259,14 @@ public class BrushSource extends ModuleDecompile {
 
         List<PreparedSide> validBrushSides = new ArrayList<>();
         boolean brushUsedStockPlane = false;
+        // Later sides of this brush must see earlier sides. A rejected brush
+        // never reaches vbsp, so its planes are rolled back.
+        VbspPlaneTable.Snapshot savedPlanes = planeTable.snapshot();
+        boolean brushAccepted = false;
+        var brushPlanes = new ArrayList<HammerPlane.Snap>();
+        var brushWindings = new ArrayList<Winding>();
 
+        try {
         // check and preprocess the brush sides before writing the brush
         for (int i = 0; i < brush.numside; i++) {
             int ibrushside = brush.fstside + i;
@@ -328,8 +343,10 @@ public class BrushSource extends ModuleDecompile {
                 DPlane gatePlane = rotated ? rotatePlane(storedPlane, angles) : storedPlane;
                 // Candidates in preference order: winding triples, widest first,
                 // then basis triangles on the model-space plane. The first one whose
-                // written text gives the gate plane exactly wins. Otherwise the first
-                // one inside the vbsp epsilons, as before.
+                // own text gives the gate plane exactly wins. Otherwise the first
+                // one whose plane-table lookup (earlier planes, then the origin
+                // shift of the kept world plane) is the gate plane. Otherwise the
+                // first one inside the vbsp epsilons, as before.
                 var candidates = new ArrayList<Vector3d[]>();
                 var sources = new ArrayList<HammerPlane.PlaneSource>();
                 for (HammerPlane.Triple triple : HammerPlane.widestTriples(wind)) {
@@ -348,6 +365,7 @@ public class BrushSource extends ModuleDecompile {
                 }
                 int chosen = -1;
                 int firstLoose = -1;
+                int tableHit = -1;
                 for (int c = 0; c < candidates.size(); c++) {
                     Vector3d[] t = candidates.get(c);
                     if (!acceptTriple(t[0], t[1], t[2], wind, gatePlane, origin, angles, decimals)) {
@@ -357,11 +375,21 @@ public class BrushSource extends ModuleDecompile {
                         chosen = c;
                         break;
                     }
+                    if (tableHit < 0 && planeTable.resolvesExact(
+                            place(t[0], origin, angles),
+                            place(t[1], origin, angles),
+                            place(t[2], origin, angles),
+                            gatePlane, origin, decimals)) {
+                        tableHit = c;
+                    }
                     if (firstLoose < 0) {
                         firstLoose = c;
                     }
                 }
-                if (chosen < 0) {
+                if (chosen < 0 && tableHit >= 0) {
+                    chosen = tableHit;
+                    planeTableRescued++;
+                } else if (chosen < 0) {
                     chosen = firstLoose;
                 }
                 if (chosen >= 0) {
@@ -391,6 +419,11 @@ public class BrushSource extends ModuleDecompile {
                 }
                 notePlaneSource(planeSource, angles, origin);
 
+                HammerPlane.Snap keptPlane = planeTable.commitWritten(p0, p1, p2, origin, decimals);
+                if (keptPlane != null) {
+                    brushPlanes.add(keptPlane);
+                    brushWindings.add(placed);
+                }
                 validBrushSides.add(new PreparedSide(ibrushside, placed, p0, p1, p2));
             } catch (BrushSideException ex) {
 	            if (config.debug) {
@@ -417,6 +450,9 @@ public class BrushSource extends ModuleDecompile {
             return false;
         }
 
+        brushAccepted = true;
+        planeTable.commitAxialBounds(brushPlanes, brushWindings);
+
         // now write the brush
         writer.start("solid");
         writer.put("id", brushID);
@@ -442,6 +478,11 @@ public class BrushSource extends ModuleDecompile {
         writer.end("solid");
 
         return true;
+        } finally {
+            if (!brushAccepted) {
+                planeTable.restore(savedPlanes);
+            }
+        }
     }
 
     public boolean writeBrush(int ibrush) {
