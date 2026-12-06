@@ -48,7 +48,11 @@ public class EntitiesPanel extends JPanel {
 				Note that this option is quite inaccurate most of the time and needs manual cleanup to be useful.""");
 		addActionListener(e -> EntitiesPanel.this.config.updateConfig(c -> c.writeVisClusters = isSelected()));
 	}};
-	private final JCheckBox chkFixRotation = new JCheckBox("Fix rotation of instances") {{
+	private final JCheckBox chkFixRotation = new JCheckBox("Bake instance rotation (rotfix)") {{
+		setToolTipText("""
+				Rotate instance brush entities (door clips, func_brush, areaportal windows) into their in-game angle
+				so Hammer shows them correctly. Off keeps the original unrotated brushes and their 'angles' key,
+				which recompiles much closer to the original map. The game looks the same either way.""");
 		addActionListener(e -> EntitiesPanel.this.config.updateConfig(c -> c.fixEntityRot = isSelected()));
 	}};
 

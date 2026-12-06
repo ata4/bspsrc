@@ -44,7 +44,13 @@ public final class BspSourceConfig {
     public boolean writeStaticProps = true;
     public boolean writeLadders = true;
     public boolean writeVisClusters = false;
-    public boolean fixEntityRot = true;
+    /**
+     * Bake the 'angles' of instance brush entities into their brushes. Off by
+     * default: the BSP stores unrotated model geometry plus 'angles', and
+     * writing it that way recompiles to the original. On, Hammer shows the
+     * brushes at their in-game rotation, but the recompiled BSP drifts.
+     */
+    public boolean fixEntityRot = false;
     public boolean apForceManualMapping = false;
     public boolean detailMerge = false;
     public float detailMergeThresh = 1;

@@ -89,7 +89,11 @@ public class BspSourceCliCommand implements Callable<Integer> {
 		private boolean noLadderEnts;
 		@Option(names = "--no_visclusters", description = "Don't write func_viscluster entities.")
 		private boolean noVisClusterEnts;
-		@Option(names = "--no_rotfix", description = "Don't fix instance entity brush rotations for Hammer.")
+		@Option(names = "--rotfix", description = "Bake the rotation of instance brush entities into their brushes, "
+				+ "so Hammer shows them at their in-game angle. The recompiled BSP then differs more from the original.")
+		private boolean instanceEntityRotationFix;
+		@Option(names = "--no_rotfix", description = "Keep instance brush entities unrotated with their 'angles' key "
+				+ "(default; kept for older command lines).")
 		private boolean noInstanceEntityRotationFix;
 		@Option(names = "--force_manual_areaportal", description = "Force manual entity mapping for areaportal entities.")
 		private boolean forceAreaportalManualEntMapping;
@@ -235,7 +239,7 @@ public class BspSourceCliCommand implements Callable<Integer> {
 		config.writeOccluders = !entityOpts.noOccluderEnts;
 		config.writeLadders = !entityOpts.noLadderEnts;
 		config.writeVisClusters = !entityOpts.noVisClusterEnts;
-		config.fixEntityRot = !entityOpts.noInstanceEntityRotationFix;
+		config.fixEntityRot = entityOpts.instanceEntityRotationFix && !entityOpts.noInstanceEntityRotationFix;
 		config.apForceManualMapping = entityOpts.forceAreaportalManualEntMapping;
 		config.detailMerge = entityOpts.mergeFunctDetails;
 
