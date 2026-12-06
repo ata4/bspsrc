@@ -233,6 +233,13 @@ public class TextureBuilder {
         // Occluders on the other hand do not have any indicative brush flag, which is why we do it manually.
 
         if (isOccluderBrush) {
+            // CompactTexinfos keeps a tools/ name when no face texinfo shares
+            // its flags. toolstrigger is that case. Keep the stored name.
+            // Invent occluder or nodraw only when the name is not a tools texture.
+            if (originalTextureName != null
+                    && originalTextureName.regionMatches(true, 0, "tools/", 0, 6)) {
+                return null;
+            }
             return isOccluderBrushSide ? ToolTexture.OCCLUDER : ToolTexture.NODRAW;
         }
         return toolTextureMatcher.fixToolTexture(originalTextureName, brushFlags, surfaceFlags)
