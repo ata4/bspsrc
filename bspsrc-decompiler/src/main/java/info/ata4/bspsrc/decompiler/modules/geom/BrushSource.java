@@ -28,6 +28,7 @@ import info.ata4.bspsrc.lib.BspFileReader;
 import info.ata4.bspsrc.lib.struct.DBrush;
 import info.ata4.bspsrc.lib.struct.DBrushSide;
 import info.ata4.bspsrc.lib.struct.DModel;
+import info.ata4.bspsrc.lib.struct.DPlane;
 import info.ata4.bspsrc.lib.vector.Vector3d;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -67,6 +68,45 @@ public class BrushSource extends ModuleDecompile {
     // brush side ID mappings
     private Map<Integer, Integer> brushSideToID = new HashMap<>();
     private Map<Integer, Integer> brushIndexToID = new HashMap<>();
+
+    // Sides whose three points did not survive the float plane snap or the face check.
+    // The brush is still written. Those sides use Winding.buildPlane, as stock BSPSource does.
+    private int hammerInvalidSides;
+    private int hammerInvalidBrushes;
+    // How the three plane points were chosen. Rotated and translated are counted on top of the other three.
+    private int planeSourceWinding;
+    private int planeSourceBasis;
+    private int planeSourceStock;
+    private int planeSourceRotated;
+    private int planeSourceTranslated;
+
+    public int getHammerInvalidSides() {
+        return hammerInvalidSides;
+    }
+
+    public int getHammerInvalidBrushes() {
+        return hammerInvalidBrushes;
+    }
+
+    public int getPlaneSourceWinding() {
+        return planeSourceWinding;
+    }
+
+    public int getPlaneSourceBasis() {
+        return planeSourceBasis;
+    }
+
+    public int getPlaneSourceStock() {
+        return planeSourceStock;
+    }
+
+    public int getPlaneSourceRotated() {
+        return planeSourceRotated;
+    }
+
+    public int getPlaneSourceTranslated() {
+        return planeSourceTranslated;
+    }
 
     public BrushSource(
             BspFileReader reader, VmfWriter writer,
@@ -208,7 +248,8 @@ public class BrushSource extends ModuleDecompile {
         // map brush index to ID
         brushIndexToID.put(ibrush, brushID);
 
-        Map<Integer, Winding> validBrushSides = new HashMap<>();
+        List<PreparedSide> validBrushSides = new ArrayList<>();
+        boolean brushUsedStockPlane = false;
 
         // check and preprocess the brush sides before writing the brush
         for (int i = 0; i < brush.numside; i++) {
@@ -238,51 +279,86 @@ public class BrushSource extends ModuleDecompile {
                     throw new BrushSideException("too big");
                 }
 
-                var plane = wind.buildPlane();
-
-                var e1 = plane[0];
-                var e2 = plane[1];
-                var e3 = plane[2];
-
-                if (!e1.isValid() || !e2.isValid() || !e3.isValid()) {
-                    throw new BrushSideException("invalid plane");
+                DPlane storedPlane;
+                try {
+                    storedPlane = bsp.planes.get(brushSide.pnum);
+                } catch (IndexOutOfBoundsException ex) {
+                    throw new BrushSideException("invalid plane index");
+                }
+                if (storedPlane == null || storedPlane.normal == null) {
+                    throw new BrushSideException("missing plane");
                 }
 
-                // Check for duplicate plane points. All three plane points must
-                // be unique or it isn't a valid plane.
-                for (int p1 = 0; p1 < plane.length; p1++) {
-                    for (int p2 = 0; p2 < plane.length; p2++) {
-                        if (p1 == p2) {
+                // A zero-area axial side is the empty bounds cap. An authored axial face keeps its area.
+                if (HammerPlane.isAxialCap(storedPlane, wind.getArea())) {
+                    throw new BrushSideException("zero-area axial bevel");
+                }
+
+                // The gate runs on the text that will be written, after rotation and origin.
+                // vbsp reads that text with sscanf "%f". A non-zero entity origin is then
+                // subtracted from the plane distance. A side that never passes is still
+                // written, with stock plane points.
+                Vector3d p0 = null;
+                Vector3d p1 = null;
+                Vector3d p2 = null;
+                Winding placed = null;
+                HammerPlane.PlaneSource planeSource = null;
+                int decimals = config.vmfDoubleScale;
+
+                boolean rotated = angles != null && (angles.x() != 0 || angles.y() != 0 || angles.z() != 0);
+                for (HammerPlane.Triple triple : HammerPlane.widestTriples(wind)) {
+                    if (!rotated) {
+                        HammerPlane.Snap cheap = HammerPlane.snapPlane(triple.p0(), triple.p1(), triple.p2());
+                        if (!HammerPlane.worthWriting(cheap, storedPlane)) {
                             continue;
                         }
-
-                        var v1 = plane[p1];
-                        var v2 = plane[p2];
-
-                        if (v1.equals(v2)) {
-                            throw new BrushSideException("duplicate plane point " + v1);
-                        }
+                    }
+                    if (acceptTriple(triple.p0(), triple.p1(), triple.p2(), wind, storedPlane, origin, angles, decimals)) {
+                        p0 = place(triple.p0(), origin, angles);
+                        p1 = place(triple.p1(), origin, angles);
+                        p2 = place(triple.p2(), origin, angles);
+                        placed = place(wind, origin, angles);
+                        planeSource = HammerPlane.PlaneSource.WINDING;
+                        break;
+                    }
+                }
+                if (planeSource == null) {
+                    HammerPlane.Choice basis = HammerPlane.chooseChoice(wind, storedPlane);
+                    if (basis != null && basis.source() == HammerPlane.PlaneSource.BASIS
+                            && acceptTriple(basis.points()[0], basis.points()[1], basis.points()[2], wind, storedPlane, origin, angles, decimals)) {
+                        p0 = place(basis.points()[0], origin, angles);
+                        p1 = place(basis.points()[1], origin, angles);
+                        p2 = place(basis.points()[2], origin, angles);
+                        placed = place(wind, origin, angles);
+                        planeSource = HammerPlane.PlaneSource.BASIS;
                     }
                 }
 
-                // rotate
-                if (angles != null) {
-                    wind = wind.rotate(angles);
+                if (planeSource == null) {
+                    hammerInvalidSides++;
+                    brushUsedStockPlane = true;
+                    if (config.debug) {
+                        L.warn("hammer_invalid brush {} side {}: text gate", ibrush, i);
+                    }
+                    placed = place(wind, origin, angles);
+                    Vector3d[] plane = stockPlane(placed);
+                    p0 = plane[0];
+                    p1 = plane[1];
+                    p2 = plane[2];
                 }
+                notePlaneSource(planeSource, angles, origin);
 
-                // translate to origin
-                if (origin != null) {
-                    wind = wind.translate(origin);
-                }
-
-                // the brush side should be safe to write
-                validBrushSides.put(ibrushside, wind);
+                validBrushSides.add(new PreparedSide(ibrushside, placed, p0, p1, p2));
             } catch (BrushSideException ex) {
 	            if (config.debug) {
                     L.warn("Skipped side {} of brush {}: {}", i, ibrush, ex.getMessage());
 
                 }
             }
+        }
+
+        if (brushUsedStockPlane) {
+            hammerInvalidBrushes++;
         }
 
         // all brush sides invalid = invalid brush
@@ -311,10 +387,8 @@ public class BrushSource extends ModuleDecompile {
         }
 
         // write valid sides only
-        for (Map.Entry<Integer, Winding> entry : validBrushSides.entrySet()) {
-            int ibrushside = entry.getKey();
-            Winding wind = entry.getValue();
-            writeSide(ibrushside, ibrush, wind, origin, angles);
+        for (PreparedSide side : validBrushSides) {
+            writeSide(side.brushSideIndex, ibrush, side.winding, side.p0, side.p1, side.p2, origin, angles);
         }
 
         // add visgroup metadata if this is a protector detail brush
@@ -331,23 +405,23 @@ public class BrushSource extends ModuleDecompile {
         return writeBrush(ibrush, null, null);
     }
 
-    private boolean writeSide(int ibrushside, int ibrush, Winding wind, Vector3d origin, Vector3d angles) {
+    private boolean writeSide(
+            int ibrushside,
+            int ibrush,
+            Winding wind,
+            Vector3d e1,
+            Vector3d e2,
+            Vector3d e3,
+            Vector3d origin,
+            Vector3d angles
+    ) {
         var brush = bsp.brushes.get(ibrush);
         var brushSide = bsp.brushSides.get(ibrushside);
 
-        // calculate plane vectors
-        var plane = wind.buildPlane();
-
-        var e1 = plane[0];
-        var e2 = plane[1];
-        var e3 = plane[2];
-
-        // calculate plane normal
-        // NOTE: the plane normal from the BSP could be invalid if the brush was
-        //       rotated! better re-calculate it every time.
-        var ev12 = e2.sub(e1);
-        var ev13 = e3.sub(e1);
-        var normal = ev12.cross(ev13).normalize();
+        // Plane-from-points uses (p0 - p1) cross (p2 - p1). The three points were
+        // chosen so this normal matches the stored plane after the float snap.
+        var cross = e1.sub(e2).cross(e3.sub(e2));
+        var normal = cross.length() < 1e-12 ? Vector3d.BASE_VECTOR_Z : cross.normalize();
         
         var texinfo = TextureBuilder.lookupTexinfo(brushSide.texinfo, bsp.texinfos);
         var texdata = texinfo == null ? null : TextureBuilder.lookupTexdata(texinfo.texdata, bsp.texdatas);
@@ -476,6 +550,96 @@ public class BrushSource extends ModuleDecompile {
     private static class DBrushModel {
         private int fstbrush;
         private int numbrush;
+    }
+
+    /**
+     * Places the triple, then requires the formatted VMF text to reproduce the
+     * stored plane and the placed face to pass the face check.
+     */
+    private boolean acceptTriple(
+            Vector3d a, Vector3d b, Vector3d c,
+            Winding wind, DPlane storedPlane,
+            Vector3d origin, Vector3d angles, int decimals
+    ) {
+        Vector3d q0 = place(a, origin, angles);
+        Vector3d q1 = place(b, origin, angles);
+        Vector3d q2 = place(c, origin, angles);
+        if (!isPlaneTriple(q0, q1, q2)) {
+            return false;
+        }
+        if (!HammerPlane.matchesWritten(q0, q1, q2, storedPlane, origin, decimals)) {
+            return false;
+        }
+        Winding moved = place(wind, origin, angles);
+        var rounded = new ArrayList<Vector3d>(moved.size());
+        for (Vector3d vertex : moved) {
+            rounded.add(HammerPlane.roundVertex(vertex));
+        }
+        return HammerPlane.checkFace(rounded, q0, q1, q2) == null;
+    }
+
+    private void notePlaneSource(HammerPlane.PlaneSource source, Vector3d angles, Vector3d origin) {
+        if (source == HammerPlane.PlaneSource.BASIS) {
+            planeSourceBasis++;
+        } else if (source == HammerPlane.PlaneSource.WINDING) {
+            planeSourceWinding++;
+        } else {
+            planeSourceStock++;
+        }
+        if (angles != null && (angles.x() != 0 || angles.y() != 0 || angles.z() != 0)) {
+            planeSourceRotated++;
+        }
+        if (origin != null && (origin.x() != 0 || origin.y() != 0 || origin.z() != 0)) {
+            planeSourceTranslated++;
+        }
+    }
+
+    private static Winding place(Winding wind, Vector3d origin, Vector3d angles) {
+        if (angles != null) {
+            wind = wind.rotate(angles);
+        }
+        if (origin != null) {
+            wind = wind.translate(origin);
+        }
+        return wind;
+    }
+
+    private static Vector3d place(Vector3d point, Vector3d origin, Vector3d angles) {
+        if (angles != null) {
+            point = point.rotate(angles);
+        }
+        if (origin != null) {
+            point = point.add(origin);
+        }
+        return point;
+    }
+
+    private static boolean isPlaneTriple(Vector3d p0, Vector3d p1, Vector3d p2) {
+        return p0.isValid() && p1.isValid() && p2.isValid()
+                && !p0.equals(p1) && !p0.equals(p2) && !p1.equals(p2);
+    }
+
+    /** Stock plane: the largest-area triple from {@link Winding#buildPlane}. */
+    private static Vector3d[] stockPlane(Winding wind) throws BrushSideException {
+        Vector3d[] plane;
+        try {
+            plane = wind.buildPlane();
+        } catch (RuntimeException ex) {
+            throw new BrushSideException("invalid plane");
+        }
+        if (plane == null || plane.length < 3 || !isPlaneTriple(plane[0], plane[1], plane[2])) {
+            throw new BrushSideException("invalid plane");
+        }
+        return plane;
+    }
+
+    private record PreparedSide(
+            int brushSideIndex,
+            Winding winding,
+            Vector3d p0,
+            Vector3d p1,
+            Vector3d p2
+    ) {
     }
 
     private static class BrushSideException extends Exception {
