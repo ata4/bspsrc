@@ -73,8 +73,10 @@ public final class BspSourceConfig {
     public boolean smartUnpack = true;
 
     public int vmfDoubleScale = 8;
-    public int vmfDoubleScaleTextureAxes = 4;
-    public int vmfDoubleScaleTextureScale = 4;
+    // Eight fraction digits keep a float axis through sscanf "%f". Four digits
+    // round a 0.25 scale into the next 1e-4 texture-vector bucket.
+    public int vmfDoubleScaleTextureAxes = 8;
+    public int vmfDoubleScaleTextureScale = 8;
 
     public BspSourceConfig() {}
 
