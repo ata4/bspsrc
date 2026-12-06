@@ -157,6 +157,23 @@ public class TextureBuilder {
         uaxis = uaxis.scalar(utw);
         vaxis = vaxis.scalar(vtw);
 
+        // textures.cpp: textureVecs = axis / scale, lightmapVecs = axis /
+        // lightmapscale. The lightmap scale is positive, so the lightmap vector
+        // keeps the authored axis direction. A texture vector pointing the
+        // other way means a negative authored scale; writing the flipped axis
+        // with a positive scale reproduces textureVecs but reverses lightmapVecs.
+        var lvec = texinfo.lightmapVecsLuxels;
+        if (lvec != null) {
+            if (lvec[0][0] * uaxis.x() + lvec[0][1] * uaxis.y() + lvec[0][2] * uaxis.z() < 0) {
+                uaxis = uaxis.scalar(-1);
+                utw = -utw;
+            }
+            if (lvec[1][0] * vaxis.x() + lvec[1][1] * vaxis.y() + lvec[1][2] * vaxis.z() < 0) {
+                vaxis = vaxis.scalar(-1);
+                vtw = -vtw;
+            }
+        }
+
         var ushift = (double) tvec[0][3];
         var vshift = (double) tvec[1][3];
 
