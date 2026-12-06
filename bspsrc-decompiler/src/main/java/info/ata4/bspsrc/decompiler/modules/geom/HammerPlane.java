@@ -312,7 +312,14 @@ public final class HammerPlane {
             Vector3d p0, Vector3d p1, Vector3d p2,
             DPlane plane, Vector3d origin, int decimalPlaces
     ) {
-        Snap snap = writtenSnap(p0, p1, p2, origin, decimalPlaces);
+        return sameExact(writtenSnap(p0, p1, p2, origin, decimalPlaces), plane);
+    }
+
+    /**
+     * The stored plane itself, not a neighbor inside the {@code FindFloatPlane}
+     * epsilons. {@code snap} is already the plane vbsp would compute.
+     */
+    public static boolean sameExact(Snap snap, DPlane plane) {
         if (!matches(snap, plane)) {
             return false;
         }
@@ -330,22 +337,38 @@ public final class HammerPlane {
         return 2f * Math.ulp(Math.max(Math.abs(dist), 1f));
     }
 
-    private static Snap writtenSnap(Vector3d p0, Vector3d p1, Vector3d p2, Vector3d origin, int decimalPlaces) {
-        Snap snap = snapText(formatPlane(p0, p1, p2, decimalPlaces));
-        if (snap == null) {
+    /**
+     * World-space plane of the text that will be written, before vbsp subtracts
+     * the entity origin. Points are already placed.
+     */
+    public static Snap worldSnap(Vector3d p0, Vector3d p1, Vector3d p2, int decimalPlaces) {
+        return snapText(formatPlane(p0, p1, p2, decimalPlaces));
+    }
+
+    /**
+     * {@code newdist = dist - dot(normal, origin)} then the second
+     * {@code SnapPlane}, matching the entity-end pass in {@code map.cpp}.
+     * A null or zero origin leaves the world plane unchanged.
+     */
+    public static Snap shiftOrigin(Snap world, Vector3d origin) {
+        if (world == null) {
             return null;
         }
-        if (origin != null && (origin.x() != 0 || origin.y() != 0 || origin.z() != 0)) {
-            float nx = (float) snap.normal.x();
-            float ny = (float) snap.normal.y();
-            float nz = (float) snap.normal.z();
-            float ox = (float) origin.x();
-            float oy = (float) origin.y();
-            float oz = (float) origin.z();
-            float dist = (float) snap.dist - (nx * ox + ny * oy + nz * oz);
-            snap = resnap(new Snap(snap.normal, dist));
+        if (origin == null || (origin.x() == 0 && origin.y() == 0 && origin.z() == 0)) {
+            return world;
         }
-        return snap;
+        float nx = (float) world.normal.x();
+        float ny = (float) world.normal.y();
+        float nz = (float) world.normal.z();
+        float ox = (float) origin.x();
+        float oy = (float) origin.y();
+        float oz = (float) origin.z();
+        float dist = (float) world.dist - (nx * ox + ny * oy + nz * oz);
+        return resnap(new Snap(world.normal, dist));
+    }
+
+    private static Snap writtenSnap(Vector3d p0, Vector3d p1, Vector3d p2, Vector3d origin, int decimalPlaces) {
+        return shiftOrigin(worldSnap(p0, p1, p2, decimalPlaces), origin);
     }
 
     /**
@@ -711,7 +734,7 @@ public final class HammerPlane {
     }
 
     /** Second {@code SnapPlane(normal, dist)} used by {@code FindFloatPlane}. */
-    private static Snap resnap(Snap snap) {
+    public static Snap resnap(Snap snap) {
         if (snap == null) {
             return null;
         }
