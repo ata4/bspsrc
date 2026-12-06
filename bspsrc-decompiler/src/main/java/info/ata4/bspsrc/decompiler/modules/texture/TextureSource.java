@@ -14,6 +14,7 @@ import info.ata4.bspsrc.decompiler.modules.ModuleRead;
 import info.ata4.bspsrc.lib.BspFileReader;
 import info.ata4.bspsrc.lib.struct.DTexData;
 import info.ata4.bspsrc.lib.struct.DTexInfo;
+import info.ata4.bspsrc.lib.vector.Vector3d;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -147,7 +148,9 @@ public class TextureSource extends ModuleRead {
         for (int i = 0; i < bsp.cubemaps.size(); i++) {
             int[] origin = bsp.cubemaps.get(i).origin;
 
-            if (cx == origin[0] || cy == origin[1] || cz == origin[2]) {
+            // All three coordinates name the cubemap. Stock used ||, which took
+            // the first sample sharing any single coordinate.
+            if (cx == origin[0] && cy == origin[1] && cz == origin[2]) {
                 if (L.isTraceEnabled()) {
                     L.trace("TN: {} C: {}", itexname, i);
                 }
@@ -174,6 +177,57 @@ public class TextureSource extends ModuleRead {
 
         cubemapToSideList.computeIfAbsent(icubemap, _ -> new HashSet<>())
                 .add(side);
+    }
+
+    /**
+     * Records a side only when vbsp would not pick its cubemap by itself.
+     * {@code Cubemap_FindClosestCubemap} (cubemap.cpp) takes the nearest sample
+     * in front of the side's winding center, else the nearest overall. A side
+     * whose stored cubemap is that default needs no "sides" entry.
+     *
+     * @param center world-space mean of the written winding
+     * @param normal outward plane normal of the side
+     */
+    public void addBrushSideID(int itexname, int side, Vector3d center, Vector3d normal) {
+        Integer icubemap = texnameToCubemap.get(itexname);
+        if (icubemap == null) {
+            return;
+        }
+        if (center != null && normal != null && closestCubemap(center, normal) == icubemap) {
+            return;
+        }
+        cubemapToSideList.computeIfAbsent(icubemap, _ -> new HashSet<>())
+                .add(side);
+    }
+
+    /** float32 port of Cubemap_FindClosestCubemap. */
+    int closestCubemap(Vector3d center, Vector3d normal) {
+        float cx = (float) center.x(), cy = (float) center.y(), cz = (float) center.z();
+        float nx = (float) normal.x(), ny = (float) normal.y(), nz = (float) normal.z();
+        int best = -1;
+        float bestDist = Float.MAX_VALUE;
+        for (int i = 0; i < bsp.cubemaps.size(); i++) {
+            int[] o = bsp.cubemaps.get(i).origin;
+            float dx = o[0] - cx, dy = o[1] - cy, dz = o[2] - cz;
+            float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            float dot = len > 0 ? (dx * nx + dy * ny + dz * nz) / len : 0f;
+            if (dot >= 0f && len < bestDist) {
+                bestDist = len;
+                best = i;
+            }
+        }
+        if (best == -1) {
+            for (int i = 0; i < bsp.cubemaps.size(); i++) {
+                int[] o = bsp.cubemaps.get(i).origin;
+                float dx = o[0] - cx, dy = o[1] - cy, dz = o[2] - cz;
+                float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (len < bestDist) {
+                    bestDist = len;
+                    best = i;
+                }
+            }
+        }
+        return best;
     }
 
     public Set<Integer> getBrushSidesForCubemap(int icubemap) {
