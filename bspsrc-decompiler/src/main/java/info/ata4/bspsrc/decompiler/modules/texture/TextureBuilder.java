@@ -81,7 +81,9 @@ public class TextureBuilder {
     ) {
         var lightmapscale = buildLightmapScale(texinfo);
         var uv = buildUV(texinfo, texdata, origin, angles);
-        if (isPerpendicular(uv.u().axis, uv.v().axis, normal))
+        // A skewed axis is still the compiled axis. Replacing it at EPS_PERP
+        // rewrites faces whose u and v are not perpendicular to the normal.
+        if (uv == null)
             uv = defaultUV(normal);
 
         var texture = new Texture();
@@ -151,11 +153,34 @@ public class TextureBuilder {
         var uaxis = new Vector3d(tvec[0][0], tvec[0][1], tvec[0][2]);
         var vaxis = new Vector3d(tvec[1][0], tvec[1][1], tvec[1][2]);
 
-        var utw = 1.0 / uaxis.length();
-        var vtw = 1.0 / vaxis.length();
+        var uLength = uaxis.length();
+        var vLength = vaxis.length();
+        // A cleared axis has no scale. The caller falls back to the axial default.
+        if (uLength < 1e-8 || vLength < 1e-8)
+            return null;
+
+        var utw = 1.0 / uLength;
+        var vtw = 1.0 / vLength;
 
         uaxis = uaxis.scalar(utw);
         vaxis = vaxis.scalar(vtw);
+
+        // textures.cpp: textureVecs = axis / scale, lightmapVecs = axis /
+        // lightmapscale. The lightmap scale is positive, so the lightmap vector
+        // keeps the authored axis direction. A texture vector pointing the
+        // other way means a negative authored scale; writing the flipped axis
+        // with a positive scale reproduces textureVecs but reverses lightmapVecs.
+        var lvec = texinfo.lightmapVecsLuxels;
+        if (lvec != null) {
+            if (lvec[0][0] * uaxis.x() + lvec[0][1] * uaxis.y() + lvec[0][2] * uaxis.z() < 0) {
+                uaxis = uaxis.scalar(-1);
+                utw = -utw;
+            }
+            if (lvec[1][0] * vaxis.x() + lvec[1][1] * vaxis.y() + lvec[1][2] * vaxis.z() < 0) {
+                vaxis = vaxis.scalar(-1);
+                vtw = -vtw;
+            }
+        }
 
         var ushift = (double) tvec[0][3];
         var vshift = (double) tvec[1][3];
@@ -188,17 +213,11 @@ public class TextureBuilder {
             vshift -= shift.dot(vaxis) / vtw;
         }
 
-        // normalize shift values
-        if (texdata.width != 0) {
-            ushift %= texdata.width;
-        }
-        if (texdata.height != 0) {
-            vshift %= texdata.height;
-        }
-
+        // textureVecsTexels[3] is the shift in texels. VBSP does not wrap it by
+        // the texture size and does not round it to an integer.
         return new Axes(
-                new TextureAxis(uaxis, (int) Math.round(ushift), utw),
-                new TextureAxis(vaxis, (int) Math.round(vshift), vtw)
+                new TextureAxis(uaxis, ushift, utw),
+                new TextureAxis(vaxis, vshift, vtw)
         );
     }
 
@@ -207,8 +226,13 @@ public class TextureBuilder {
         var uaxis = new Vector3d(lvec[0][0], lvec[0][1], lvec[0][2]);
         var vaxis = new Vector3d(lvec[1][0], lvec[1][1], lvec[1][2]);
 
-        var ls = (uaxis.length() + vaxis.length()) / 2.0;
-        return ls > 0.001 ? (int) Math.round(1.0 / ls) : 16;
+        // Luxels per unit is the reciprocal of one lightmap axis. The u axis is
+        // the authored scale; v is used only when u was cleared.
+        double length = uaxis.length();
+        if (length <= 1e-6) {
+            length = vaxis.length();
+        }
+        return length > 1e-6 ? (int) Math.round(1.0 / length) : 16;
     }
     
     public static boolean isPerpendicular(
@@ -233,7 +257,29 @@ public class TextureBuilder {
         // Occluders on the other hand do not have any indicative brush flag, which is why we do it manually.
 
         if (isOccluderBrush) {
+            // CompactTexinfos keeps a tools/ name when no face texinfo shares
+            // its flags. toolstrigger is that case. Keep the stored name.
+            // Invent occluder or nodraw only when the name is not a tools texture.
+            if (originalTextureName != null
+                    && originalTextureName.regionMatches(true, 0, "tools/", 0, 6)) {
+                return null;
+            }
             return isOccluderBrushSide ? ToolTexture.OCCLUDER : ToolTexture.NODRAW;
+        }
+        // FindMatchingBrushSideTexinfo (writebsp.cpp) swaps a side's texinfo only
+        // for one with the same flags and surface property. A stored tools/ name
+        // therefore recompiles to the same flags; a guessed name may not
+        // (toolsnodraw_portal guessed as toolsnodraw adds SURF_NOPORTAL).
+        // Clip brushes are the exception: map.cpp gives every clip side one
+        // shared texinfo, so the matcher still decides those from contents.
+        // A name that contradicts the brush contents was merged from another
+        // tool texture and also goes to the matcher.
+        boolean clip = brushFlags.contains(BrushFlag.CONTENTS_PLAYERCLIP)
+                || brushFlags.contains(BrushFlag.CONTENTS_MONSTERCLIP);
+        if (!clip && originalTextureName != null
+                && originalTextureName.regionMatches(true, 0, "tools/", 0, 6)
+                && toolTextureMatcher.isConsistent(originalTextureName, brushFlags, surfaceFlags)) {
+            return null;
         }
         return toolTextureMatcher.fixToolTexture(originalTextureName, brushFlags, surfaceFlags)
                 .orElse(null);

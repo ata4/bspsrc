@@ -12,6 +12,7 @@ package info.ata4.bspsrc.decompiler.modules;
 import info.ata4.bspsrc.common.util.AlphanumComparator;
 import info.ata4.bspsrc.decompiler.VmfWriter;
 import info.ata4.bspsrc.decompiler.modules.entity.Camera;
+import info.ata4.bspsrc.decompiler.modules.geom.HammerFaceIds;
 import info.ata4.bspsrc.lib.BspFileReader;
 import info.ata4.bspsrc.lib.entity.Entity;
 import org.apache.logging.log4j.LogManager;
@@ -33,7 +34,9 @@ public class VmfMeta extends ModuleDecompile {
     // logger
     private static final Logger L = LogManager.getLogger();
 
-    private final Random random = new Random();
+    // Fixed seed: visgroup colours are created in a fixed order, so the same
+    // BSP gives the same VMF bytes.
+    private final Random random = new Random(0x5EEDL);
 
     // UID mappings
     private Map<Integer, Integer> faceUIDs = new HashMap<>();
@@ -43,8 +46,14 @@ public class VmfMeta extends ModuleDecompile {
     // UID blacklist
     private Set<Integer> uidbl = new HashSet<>();
 
+    // Ids already written into the VMF. A stored face id must not reuse one.
+    private final Set<Integer> issuedIds = new HashSet<>();
+
     // VMF unique ID
     private int uid = 0;
+
+    private int storedIdsUsed;
+    private HammerFaceIds hammerFaceIds;
 
     // reserved visgroup ids. Main use for nmrih objectives visgroups
     private Map<List<String>, Integer> reservedVisgroups = new HashMap<>();
@@ -88,16 +97,61 @@ public class VmfMeta extends ModuleDecompile {
      * @return UID
      */
     public int getUID() {
+        int id;
         if (uidbl.isEmpty()) {
-            return uid++;
+            id = uid++;
         } else {
             // increment ID until it's not found in the blacklist anymore
             do {
                 uid++;
             } while (uidbl.contains(uid));
-
-            return uid;
+            id = uid;
         }
+        issuedIds.add(id);
+        return id;
+    }
+
+    /**
+     * Uses a side id stored in the BSP when that number is still free.
+     *
+     * @param id stored id, or -1 when there is nothing to restore
+     * @return the id, or -1 when it was missing or already taken
+     */
+    public int takeStoredId(int id) {
+        if (id < 0 || uidbl.contains(id) || issuedIds.contains(id)) {
+            return -1;
+        }
+        uidbl.add(id);
+        issuedIds.add(id);
+        storedIdsUsed++;
+        return id;
+    }
+
+    public int getStoredIdsUsed() {
+        return storedIdsUsed;
+    }
+
+    /** Non-displacement fragments of this original face, or -1. */
+    public int storedIdForOrigFace(int origFace) {
+        return hammerFaceIds().idForOrigFace(origFace);
+    }
+
+    /** Displacement fragments of this original face, or -1. */
+    public int storedIdForDispOrigFace(int origFace) {
+        return hammerFaceIds().idForDispOrigFace(origFace);
+    }
+
+    /** Id of one final face, or -1. */
+    public int storedIdForFace(int face) {
+        return hammerFaceIds().idForFace(face);
+    }
+
+    private HammerFaceIds hammerFaceIds() {
+        if (hammerFaceIds == null) {
+            reader.loadFaceIds();
+            hammerFaceIds = HammerFaceIds.index(bsp.faceIds, bsp.faces);
+        }
+        return hammerFaceIds;
     }
 
     /**

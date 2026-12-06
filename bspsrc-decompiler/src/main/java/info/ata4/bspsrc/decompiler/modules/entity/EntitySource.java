@@ -146,6 +146,18 @@ public class EntitySource extends ModuleDecompile {
         // TODO: Maybe for some entities we don't want to bake the rotation. Perhaps consider whitelist of entities
         // we bake rotation for
         boolean fixEntityRot = config.fixEntityRot;
+        // The brush named by a window's target is drawn again with the window's
+        // own angles. Baking that brush would rotate it twice.
+        Set<String> areaportalWindowTargets = new HashSet<>();
+        for (Entity candidate : bsp.entities) {
+            if (!"func_areaportalwindow".equals(candidate.getClassName())) {
+                continue;
+            }
+            String target = candidate.getValue("target");
+            if (target != null && !target.isEmpty()) {
+                areaportalWindowTargets.add(target.toLowerCase(Locale.ROOT));
+            }
+        }
 
 	    // Initialise visgroup colors
         VmfMeta.Visgroup reallocatedVg = vmfmeta
@@ -190,8 +202,11 @@ public class EntitySource extends ModuleDecompile {
             }
 
             // these two classes need special attention
+            final boolean isAreaportalWindow = className.equals("func_areaportalwindow");
             final boolean isAreaportal = className.startsWith("func_areaportal");
             final boolean isOccluder = className.equals("func_occluder");
+            final boolean areaportalWindowTarget = ent.getTargetName() != null
+                    && areaportalWindowTargets.contains(ent.getTargetName().toLowerCase(Locale.ROOT));
 
             // areaportals and occluders don't have a "model" key, take that
             // into account
@@ -329,6 +344,10 @@ public class EntitySource extends ModuleDecompile {
                 entID = vmfmeta.getUID();
             }
 
+            // vbsp prepends keys, so the BSP lists them in reverse VMF order.
+            // A 3-component rendercolor sets alpha to 0; renderamt must follow it.
+            orderRenderAmtBeforeColor(ent);
+
             writer.start("entity");
             writer.put("id", entID);
 
@@ -339,7 +358,7 @@ public class EntitySource extends ModuleDecompile {
                 String value = kv.getValue();
 
                 // skip angles for models and world brushes when fixing rotation
-                if (key.equals("angles") && modelNum >= 0 && fixEntityRot) {
+                if (key.equals("angles") && skipBakedAnglesKey(fixEntityRot, modelNum, areaportalWindowTarget)) {
                     continue;
                 }
 
@@ -358,8 +377,12 @@ public class EntitySource extends ModuleDecompile {
                     continue;
                 }
 
-                // don't write angles and origin for portals and occluders
-                if ((isAreaportal || isOccluder) && (key.equals("angles") || key.equals("origin"))) {
+                // Areaportal and occluder brushes are moved to the world after vbsp
+                // subtracts origin, so those keys must stay off. A window keeps
+                // its own keys: the client draws the target brush with them.
+                // Nothing is written when the BSP entity has no such key.
+                if (((isAreaportal && !isAreaportalWindow) || isOccluder)
+                        && (key.equals("angles") || key.equals("origin"))) {
                     continue;
                 }
 
@@ -382,7 +405,13 @@ public class EntitySource extends ModuleDecompile {
 
             // use origin for brush entities
             var origin = Vector3d.fromFloat(ent.getOrigin());
-            var angles = fixEntityRot ? Vector3d.fromFloat(ent.getAngles()) : null;
+            var angles = bakeBrushRotation(fixEntityRot, modelNum, areaportalWindowTarget)
+                    ? Vector3d.fromFloat(ent.getAngles())
+                    : null;
+            // vbsp subtracts a non-zero origin and then moves the areaportal
+            // brush to the world without adding it back. Write that brush
+            // already shifted by +origin. Angles do not rotate it.
+            Vector3d portalOrigin = areaportalBrushOrigin(className, ent.getOrigin());
 
             // write model brushes
             if (modelNum > 0) {
@@ -395,10 +424,10 @@ public class EntitySource extends ModuleDecompile {
                 if (isAreaportal && portalNum >= 0) {
                     var reallocatedIBrush = areaportalReallocationData.mapping().get(portalNum);
                     if (config.brushMode == BrushMode.BRUSHPLANES && reallocatedIBrush != null) {
-                        brushsrc.writeBrush(reallocatedIBrush);
+                        brushsrc.writeBrush(reallocatedIBrush, portalOrigin, null);
                         visgroups.add(reallocatedAreaportalVg);
                     } else {
-                        facesrc.writeAreaportal(portalNum);
+                        facesrc.writeAreaportal(portalNum, portalOrigin);
                         visgroups.add(rebuildAreaportalVg);
                     }
 
@@ -480,57 +509,62 @@ public class EntitySource extends ModuleDecompile {
     public void writeDetails() {
         L.info("Writing func_details");
 
-        Set<DBrush> funcDetailBrushes = bsp.brushes.stream()
-                .filter(brushsrc::isFuncDetail)
-                .filter(dBrush -> !bspprot.isProtectedBrush(dBrush))
-                .collect(Collectors.toSet());
-
-        Set<Set<DBrush>> funcDetailBrushGroups;
-
-        if (config.detailMerge) {
-            int newGroupId = 0;
-            Map<DBrush, Integer> brushGroups = new HashMap<>();
-            for (DBrush funcDetailBrush : funcDetailBrushes) {
-                AABB bounds = brushBounds.getBounds(bsp, funcDetailBrush);
-                AABB extendedBounds = bounds.expand(config.detailMergeThresh);
-
-                // get all ids of groups that touch this brush
-                Set<Integer> intersectingGroupIds = new HashSet<>();
-                brushGroups.forEach((dBrush, groupId) -> {
-                    if (!intersectingGroupIds.contains(groupId)) {
-                        AABB otherBrushBounds = brushBounds.getBounds(bsp, dBrush);
-                        if (extendedBounds.intersectsWith(otherBrushBounds)) {
-                            intersectingGroupIds.add(groupId);
-                        }
-                    }
-                });
-
-                if (!intersectingGroupIds.isEmpty()) {
-                    int finalNewGroupId = newGroupId;
-                    brushGroups.replaceAll((dBrush, groupId) -> {
-                        return intersectingGroupIds.contains(groupId) ? finalNewGroupId : groupId;
-                    });
-                }
-                brushGroups.put(funcDetailBrush, newGroupId++);
+        // Brush index order. vbsp appends each func_detail entity's brushes to
+        // the world in entity order (map.cpp MoveBrushesToWorld) and creates
+        // planes and bevels in parse order, so the BSP brush order is the
+        // closest record of the source order. DBrush has identity hashing; a
+        // HashSet here made the order change from run to run.
+        List<Integer> funcDetailBrushes = new ArrayList<>();
+        for (int i = 0; i < bsp.brushes.size(); i++) {
+            DBrush dBrush = bsp.brushes.get(i);
+            if (brushsrc.isFuncDetail(dBrush) && !bspprot.isProtectedBrush(dBrush)) {
+                funcDetailBrushes.add(i);
             }
-
-            Map<Integer, Set<DBrush>> inverseBrushGroups = new HashMap<>();
-            brushGroups.forEach((dBrush, groupId) -> inverseBrushGroups.computeIfAbsent(groupId, HashSet::new).add(dBrush));
-            funcDetailBrushGroups = new HashSet<>(inverseBrushGroups.values());
-        } else {
-            funcDetailBrushGroups = funcDetailBrushes.stream()
-                    .map(Collections::singleton)
-                    .collect(Collectors.toSet());
         }
 
-        for (Set<DBrush> funcDetailBrushGroup : funcDetailBrushGroups) {
+        List<List<Integer>> funcDetailBrushGroups = new ArrayList<>();
+
+        if (config.detailMerge) {
+            // Connected components of the expanded-bounds overlap graph.
+            int count = funcDetailBrushes.size();
+            int[] parent = new int[count];
+            for (int i = 0; i < count; i++) {
+                parent[i] = i;
+            }
+            List<AABB> expanded = new ArrayList<>(count);
+            for (int index : funcDetailBrushes) {
+                expanded.add(brushBounds.getBounds(bsp, bsp.brushes.get(index)).expand(config.detailMergeThresh));
+            }
+            for (int i = 0; i < count; i++) {
+                AABB bounds = brushBounds.getBounds(bsp, bsp.brushes.get(funcDetailBrushes.get(i)));
+                for (int j = 0; j < i; j++) {
+                    if (expanded.get(i).intersectsWith(brushBounds.getBounds(bsp, bsp.brushes.get(funcDetailBrushes.get(j))))
+                            || expanded.get(j).intersectsWith(bounds)) {
+                        int a = find(parent, i);
+                        int b = find(parent, j);
+                        if (a != b) {
+                            parent[Math.max(a, b)] = Math.min(a, b);
+                        }
+                    }
+                }
+            }
+            Map<Integer, List<Integer>> byRoot = new TreeMap<>();
+            for (int i = 0; i < count; i++) {
+                byRoot.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(funcDetailBrushes.get(i));
+            }
+            funcDetailBrushGroups.addAll(byRoot.values());
+        } else {
+            for (int index : funcDetailBrushes) {
+                funcDetailBrushGroups.add(List.of(index));
+            }
+        }
+
+        for (List<Integer> funcDetailBrushGroup : funcDetailBrushGroups) {
             writer.start("entity");
             writer.put("id", vmfmeta.getUID());
             writer.put("classname", "func_detail");
 
-            funcDetailBrushGroup.stream()
-                    .map(bsp.brushes::indexOf)
-                    .forEach(brushsrc::writeBrush);
+            funcDetailBrushGroup.forEach(brushsrc::writeBrush);
 
             writer.end("entity");
         }
@@ -551,6 +585,14 @@ public class EntitySource extends ModuleDecompile {
 
             writer.end("entity");
         }
+    }
+
+    private static int find(int[] parent, int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
     }
     
     public void writeVisClusters() {
@@ -685,8 +727,9 @@ public class EntitySource extends ModuleDecompile {
             // write fade distances
             if (bsp.overlayFades != null && !bsp.overlayFades.isEmpty()) {
                 DOverlayFade of = bsp.overlayFades.get(overlayI);
-                writer.put("fademindist", of.fadeDistMinSq);
-                writer.put("fademaxdist", of.fadeDistMaxSq);
+                // the lump holds squared distances; vbsp squares the key values again
+                writer.put("fademindist", unsquareFadeDist(of.fadeDistMinSq));
+                writer.put("fademaxdist", unsquareFadeDist(of.fadeDistMaxSq));
             }
 
             // write system levels
@@ -752,6 +795,161 @@ public class EntitySource extends ModuleDecompile {
         }
     }
 
+    /** dface_t m_NumPrims bit that vbsp sets for sides listed by info_no_dynamic_shadow. */
+    private static final int FACE_NO_DYNAMIC_SHADOWS = 0x8000;
+
+    /** Side list length per info_no_dynamic_shadow entity, well below the vbsp key value limits. */
+    private static final int NO_DYNAMIC_SHADOW_SIDES_CHARS = 400;
+
+    /**
+     * Writes info_no_dynamic_shadow entities for the faces that carry the
+     * no-dynamic-shadows bit (vbsp MarkNoDynamicShadowSides). vbsp reads every
+     * such entity, so a long side list is split over several of them.
+     */
+    public void writeNoDynamicShadows() {
+        if (bsp.faces == null) {
+            return;
+        }
+        Set<Integer> sides = new TreeSet<>();
+        for (int faceI = 0; faceI < bsp.faces.size(); faceI++) {
+            DFace dFace = bsp.faces.get(faceI);
+            if ((dFace.numPrims & FACE_NO_DYNAMIC_SHADOWS) == 0) {
+                continue;
+            }
+            if (config.brushMode != BrushMode.BRUSHPLANES) {
+                int faceId = vmfmeta.getFaceUID(faceI);
+                if (faceId != -1) {
+                    sides.add(faceId);
+                }
+            } else if (dFace.dispInfo >= 0) {
+                sides.add(vmfmeta.getDispInfoUID(dFace.dispInfo));
+            } else if (dFace.origFace >= 0) {
+                for (int brushSideI : brushSideFaceMapper.getBrushSideIndices(dFace.origFace)) {
+                    int brushSideId = brushsrc.getBrushSideIDForIndex(brushSideI);
+                    if (brushSideId >= 0) {
+                        sides.add(brushSideId);
+                    }
+                }
+            }
+        }
+        if (sides.isEmpty()) {
+            return;
+        }
+        L.info("Writing info_no_dynamic_shadow for {} sides", sides.size());
+        StringBuilder list = new StringBuilder();
+        for (int side : sides) {
+            String id = Integer.toString(side);
+            if (list.length() > 0 && list.length() + 1 + id.length() > NO_DYNAMIC_SHADOW_SIDES_CHARS) {
+                writeNoDynamicShadowEntity(list.toString());
+                list.setLength(0);
+            }
+            if (list.length() > 0) {
+                list.append(' ');
+            }
+            list.append(id);
+        }
+        writeNoDynamicShadowEntity(list.toString());
+    }
+
+    private void writeNoDynamicShadowEntity(String sides) {
+        writer.start("entity");
+        writer.put("id", vmfmeta.getUID());
+        writer.put("classname", "info_no_dynamic_shadow");
+        writer.put("sides", sides);
+        writer.put("origin", "0 0 0");
+        writer.end("entity");
+    }
+
+    /** Window entities keep the origin and angles stored on that entity. */
+    static boolean writesAreaportalTransform(String className) {
+        return "func_areaportalwindow".equals(className);
+    }
+
+    /**
+     * {@code --rotfix} drops the angles key of a brush entity. The brush a
+     * window names with {@code target} is exempt: the window rotates it again.
+     */
+    static boolean skipBakedAnglesKey(boolean fixEntityRot, int modelNum, boolean areaportalWindowTarget) {
+        return fixEntityRot && modelNum >= 0 && !areaportalWindowTarget;
+    }
+
+    /** {@code --rotfix} bakes angles into brush geometry. Window targets stay unbaked. */
+    static boolean bakeBrushRotation(boolean fixEntityRot, int modelNum, boolean areaportalWindowTarget) {
+        return fixEntityRot && modelNum > 0 && !areaportalWindowTarget;
+    }
+
+    /**
+     * Origin passed to the window's own areaportal brush. vbsp subtracts it
+     * only when it is present and not zero. Other classes are not shifted.
+     */
+    static Vector3d areaportalBrushOrigin(String className, Vector3f origin) {
+        if (!writesAreaportalTransform(className) || origin == null) {
+            return null;
+        }
+        if (origin.x() == 0 && origin.y() == 0 && origin.z() == 0) {
+            return null;
+        }
+        return Vector3d.fromFloat(origin);
+    }
+
+    /**
+     * Puts {@code renderamt} immediately before {@code rendercolor}.
+     * vbsp's {@code SetKeyValue} prepends, so the compiled lump has the color
+     * first and the amount second. {@code V_StringToColor32} fills a missing
+     * alpha with 0, and the later amount restores it.
+     */
+    static void orderRenderAmtBeforeColor(Entity ent) {
+        String amt = ent.getValue("renderamt");
+        if (amt == null || !ent.hasKey("rendercolor")) {
+            return;
+        }
+        List<Map.Entry<String, String>> entries = new ArrayList<>(ent.getEntrySet());
+        int colorAt = -1;
+        int amtAt = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            String key = entries.get(i).getKey();
+            if (key.equals("rendercolor")) {
+                colorAt = i;
+            } else if (key.equals("renderamt")) {
+                amtAt = i;
+            }
+        }
+        if (amtAt >= 0 && colorAt == amtAt + 1) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : entries) {
+            ent.removeValue(entry.getKey());
+        }
+        for (Map.Entry<String, String> entry : entries) {
+            if (entry.getKey().equals("renderamt")) {
+                continue;
+            }
+            if (entry.getKey().equals("rendercolor")) {
+                ent.setValue("renderamt", amt);
+            }
+            ent.setValue(entry.getKey(), entry.getValue());
+        }
+    }
+
+    /**
+     * Inverse of vbsp overlay.cpp, which stores {@code d * d} in float when
+     * {@code d > 0} and {@code d} itself otherwise. Returns the float whose
+     * float square is exactly {@code squared}, when one exists next to the
+     * square root.
+     */
+    static float unsquareFadeDist(float squared) {
+        if (!(squared > 0)) {
+            return squared;
+        }
+        float root = (float) Math.sqrt(squared);
+        for (float candidate : new float[] {root, Math.nextDown(root), Math.nextUp(root)}) {
+            if (candidate * candidate == squared) {
+                return candidate;
+            }
+        }
+        return root;
+    }
+
     /**
      * Writes all prop_static entities
      */
@@ -773,7 +971,17 @@ public class EntitySource extends ModuleDecompile {
             writer.put("fademaxdist", pst4.fademax);
             writer.put("solid", pst4.solid);
             writer.put("model", bsp.staticPropName.get(pst4.propType));
-            writer.put("screenspacefade", pst4.hasScreenSpaceFadeInPixels());
+            if (bspFile.getAppId() == SourceAppId.PORTAL_2 && pst instanceof DStaticPropV9) {
+                // Portal 2 keeps these two flag bits and reads them from the FGD
+                // keys disableflashlight (bit 0x4) and drawinfastreflection (bit 0x20).
+                // It does not read screenspacefade. The bits occupy the same
+                // positions BSPSource already names NO_DRAW and SCREEN_SPACE_FADE.
+                // Other games still write screenspacefade.
+                writer.put("disableflashlight", pst4.flags.contains(StaticPropFlag.STATIC_PROP_NO_DRAW));
+                writer.put("drawinfastreflection", pst4.flags.contains(StaticPropFlag.STATIC_PROP_SCREEN_SPACE_FADE));
+            } else {
+                writer.put("screenspacefade", pst4.hasScreenSpaceFadeInPixels());
+            }
             writer.put("ignorenormals", pst4.hasIgnoreNormals());
             writer.put("disableselfshadowing", pst4.hasNoSelfShadowing());
             writer.put("disablevertexlighting", pst4.hasNoPerVertexLighting());
@@ -823,9 +1031,11 @@ public class EntitySource extends ModuleDecompile {
             }
 
             if (diffMod != null) {
+                // Same order as entity keys: amount, then color. vbsp reads
+                // these two by name for prop_static, so the lump is unchanged.
+                writer.put("renderamt", diffMod.a);
                 writer.put("rendercolor", String.format("%d %d %d",
                         diffMod.r, diffMod.g, diffMod.b));
-                writer.put("renderamt", diffMod.a);
             }
 
             if (pst instanceof DStaticPropV9 pst9) {
@@ -850,9 +1060,9 @@ public class EntitySource extends ModuleDecompile {
                 // only write if it's set to anything other than default
                 if (pst11.diffuseModulation.rgba != -1) {
                     diffMod = pst11.diffuseModulation;
+                    writer.put("renderamt", diffMod.a);
                     writer.put("rendercolor", String.format("%d %d %d",
                             diffMod.r, diffMod.g, diffMod.b));
-                    writer.put("renderamt", diffMod.a);
                 }
             }
 
@@ -887,8 +1097,17 @@ public class EntitySource extends ModuleDecompile {
     /**
      * Writes all env_cubemap entities
      */
+    private static final int MAX_SIDES_VALUE_LENGTH = 511;
+    private int cubemapSidesWritten;
+    private int cubemapSidesDropped;
+
     public void writeCubemaps() {
         L.info("Writing env_cubemaps");
+
+        // side lists that did not fit, written after all samples (see below)
+        List<int[]> overflowOrigins = new ArrayList<>();
+        List<Integer> overflowSizes = new ArrayList<>();
+        List<String> overflowSides = new ArrayList<>();
 
         for (int i = 0; i < bsp.cubemaps.size(); i++) {
             DCubemapSample cm = bsp.cubemaps.get(i);
@@ -899,26 +1118,59 @@ public class EntitySource extends ModuleDecompile {
             writer.put("origin", cm.origin[0], cm.origin[1], cm.origin[2]);
             writer.put("cubemapsize", cm.size);
 
-            // FIXME: results are too bad, find a better way
             Set<Integer> sideList = texsrc.getBrushSidesForCubemap(i);
 
-            if (sideList != null) {
-                int cmSides = sideList.size();
-
-                if (cmSides > config.maxCubemapSides) {
-                    L.trace("Cubemap {} has too many sides: {}", i, sideList);
+            // The list holds only sides vbsp would not assign to this cubemap
+            // by itself (TextureSource.addBrushSideID). Hammer keeps a value of
+            // at most 511 characters (KEYVALUE_MAX_VALUE_LENGTH 512,
+            // fgdlib/wckeyvalues.h) and vbsp's chunk reader 1023
+            // (chunkfile.h); a longer value hung vbsp on load. The rest goes
+            // to extra env_cubemaps at the same origin: vbsp names patched
+            // materials after the origin only (cubemap.cpp GeneratePatchedName),
+            // so those sides get the same material. Each extra entity adds one
+            // duplicate sample to the cubemap lump; a tie in
+            // Cubemap_FindClosestCubemap keeps the first, so the default
+            // assignment of other sides does not change.
+            if (sideList != null && !sideList.isEmpty()) {
+                List<String> chunks = new ArrayList<>();
+                var text = new StringBuilder();
+                for (int side : new TreeSet<>(sideList)) {
+                    String token = String.valueOf(side);
+                    int extra = (text.length() == 0 ? 0 : 1) + token.length();
+                    if (text.length() > 0 && text.length() + extra > MAX_SIDES_VALUE_LENGTH) {
+                        chunks.add(text.toString());
+                        text.setLength(0);
+                    }
+                    if (text.length() > 0) {
+                        text.append(' ');
+                    }
+                    text.append(token);
                 }
-
-                // write list of brush sides that use this cubemap
-                if (cmSides > 0 && cmSides < config.maxCubemapSides) {
-                    writer.put("sides", sideList.stream()
-                        .map(String::valueOf)
-                        .collect(Collectors.joining(" ")));
+                chunks.add(text.toString());
+                cubemapSidesWritten += sideList.size();
+                writer.put("sides", chunks.get(0));
+                for (int c = 1; c < chunks.size(); c++) {
+                    overflowOrigins.add(cm.origin);
+                    overflowSizes.add((int) cm.size);
+                    overflowSides.add(chunks.get(c));
                 }
             }
 
             writer.end("entity");
         }
+
+        for (int i = 0; i < overflowSides.size(); i++) {
+            int[] origin = overflowOrigins.get(i);
+            writer.start("entity");
+            writer.put("id", vmfmeta.getUID());
+            writer.put("classname", "env_cubemap");
+            writer.put("origin", origin[0], origin[1], origin[2]);
+            writer.put("cubemapsize", overflowSizes.get(i));
+            writer.put("sides", overflowSides.get(i));
+            writer.end("entity");
+        }
+        L.info("cubemap_sides written={} dropped={} overflow_entities={}",
+                cubemapSidesWritten, cubemapSidesDropped, overflowSides.size());
     }
 
     /**
@@ -1023,6 +1275,9 @@ public class EntitySource extends ModuleDecompile {
             if (className.startsWith("info_player_")) {
                 createCamera(ent);
             }
+
+            // Worldspawn is written from this object before writeEntities.
+            orderRenderAmtBeforeColor(ent);
 
             // add hammerid to UID blacklist to make sure they're not generated
             // for anything else

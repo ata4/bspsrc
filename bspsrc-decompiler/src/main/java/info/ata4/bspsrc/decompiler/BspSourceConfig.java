@@ -44,7 +44,13 @@ public final class BspSourceConfig {
     public boolean writeStaticProps = true;
     public boolean writeLadders = true;
     public boolean writeVisClusters = false;
-    public boolean fixEntityRot = true;
+    /**
+     * Bake the 'angles' of instance brush entities into their brushes. Off by
+     * default: the BSP stores unrotated model geometry plus 'angles', and
+     * writing it that way recompiles to the original. On, Hammer shows the
+     * brushes at their in-game rotation, but the recompiled BSP drifts.
+     */
+    public boolean fixEntityRot = false;
     public boolean apForceManualMapping = false;
     public boolean detailMerge = false;
     public float detailMergeThresh = 1;
@@ -73,8 +79,10 @@ public final class BspSourceConfig {
     public boolean smartUnpack = true;
 
     public int vmfDoubleScale = 8;
-    public int vmfDoubleScaleTextureAxes = 4;
-    public int vmfDoubleScaleTextureScale = 4;
+    // Eight fraction digits keep a float axis through sscanf "%f". Four digits
+    // round a 0.25 scale into the next 1e-4 texture-vector bucket.
+    public int vmfDoubleScaleTextureAxes = 8;
+    public int vmfDoubleScaleTextureScale = 8;
 
     public BspSourceConfig() {}
 
