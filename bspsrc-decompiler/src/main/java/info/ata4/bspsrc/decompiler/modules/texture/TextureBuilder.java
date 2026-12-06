@@ -242,6 +242,21 @@ public class TextureBuilder {
             }
             return isOccluderBrushSide ? ToolTexture.OCCLUDER : ToolTexture.NODRAW;
         }
+        // FindMatchingBrushSideTexinfo (writebsp.cpp) swaps a side's texinfo only
+        // for one with the same flags and surface property. A stored tools/ name
+        // therefore recompiles to the same flags; a guessed name may not
+        // (toolsnodraw_portal guessed as toolsnodraw adds SURF_NOPORTAL).
+        // Clip brushes are the exception: map.cpp gives every clip side one
+        // shared texinfo, so the matcher still decides those from contents.
+        // A name that contradicts the brush contents was merged from another
+        // tool texture and also goes to the matcher.
+        boolean clip = brushFlags.contains(BrushFlag.CONTENTS_PLAYERCLIP)
+                || brushFlags.contains(BrushFlag.CONTENTS_MONSTERCLIP);
+        if (!clip && originalTextureName != null
+                && originalTextureName.regionMatches(true, 0, "tools/", 0, 6)
+                && toolTextureMatcher.isConsistent(originalTextureName, brushFlags, surfaceFlags)) {
+            return null;
+        }
         return toolTextureMatcher.fixToolTexture(originalTextureName, brushFlags, surfaceFlags)
                 .orElse(null);
     }
