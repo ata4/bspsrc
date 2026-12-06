@@ -81,7 +81,9 @@ public class TextureBuilder {
     ) {
         var lightmapscale = buildLightmapScale(texinfo);
         var uv = buildUV(texinfo, texdata, origin, angles);
-        if (isPerpendicular(uv.u().axis, uv.v().axis, normal))
+        // A skewed axis is still the compiled axis. Replacing it at EPS_PERP
+        // rewrites faces whose u and v are not perpendicular to the normal.
+        if (uv == null)
             uv = defaultUV(normal);
 
         var texture = new Texture();
@@ -151,8 +153,14 @@ public class TextureBuilder {
         var uaxis = new Vector3d(tvec[0][0], tvec[0][1], tvec[0][2]);
         var vaxis = new Vector3d(tvec[1][0], tvec[1][1], tvec[1][2]);
 
-        var utw = 1.0 / uaxis.length();
-        var vtw = 1.0 / vaxis.length();
+        var uLength = uaxis.length();
+        var vLength = vaxis.length();
+        // A cleared axis has no scale. The caller falls back to the axial default.
+        if (uLength < 1e-8 || vLength < 1e-8)
+            return null;
+
+        var utw = 1.0 / uLength;
+        var vtw = 1.0 / vLength;
 
         uaxis = uaxis.scalar(utw);
         vaxis = vaxis.scalar(vtw);
@@ -205,14 +213,8 @@ public class TextureBuilder {
             vshift -= shift.dot(vaxis) / vtw;
         }
 
-        // normalize shift values
-        if (texdata.width != 0) {
-            ushift %= texdata.width;
-        }
-        if (texdata.height != 0) {
-            vshift %= texdata.height;
-        }
-
+        // textureVecsTexels[3] is the shift in texels. VBSP does not wrap it by
+        // the texture size and does not round it to an integer.
         return new Axes(
                 new TextureAxis(uaxis, ushift, utw),
                 new TextureAxis(vaxis, vshift, vtw)
@@ -224,8 +226,13 @@ public class TextureBuilder {
         var uaxis = new Vector3d(lvec[0][0], lvec[0][1], lvec[0][2]);
         var vaxis = new Vector3d(lvec[1][0], lvec[1][1], lvec[1][2]);
 
-        var ls = (uaxis.length() + vaxis.length()) / 2.0;
-        return ls > 0.001 ? (int) Math.round(1.0 / ls) : 16;
+        // Luxels per unit is the reciprocal of one lightmap axis. The u axis is
+        // the authored scale; v is used only when u was cleared.
+        double length = uaxis.length();
+        if (length <= 1e-6) {
+            length = vaxis.length();
+        }
+        return length > 1e-6 ? (int) Math.round(1.0 / length) : 16;
     }
     
     public static boolean isPerpendicular(

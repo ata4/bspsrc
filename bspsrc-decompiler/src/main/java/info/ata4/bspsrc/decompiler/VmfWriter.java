@@ -210,7 +210,10 @@ public class VmfWriter implements Closeable {
 
     private static final ThreadLocal<Map<Integer, DecimalFormat>> FORMATTERS = ThreadLocal.withInitial(HashMap::new);
     private static DecimalFormat createFormatter(int decimalPlaces) {
-        return new DecimalFormat("0." + "#".repeat(decimalPlaces), new DecimalFormatSymbols(Locale.ENGLISH));
+        var format = new DecimalFormat("0." + "#".repeat(decimalPlaces), new DecimalFormatSymbols(Locale.ENGLISH));
+        // Shifts can be larger than 999. A grouping comma would make the VMF unreadable.
+        format.setGroupingUsed(false);
+        return format;
     }
 
     private String formatFloat(double f, int decimalPlaces) {
