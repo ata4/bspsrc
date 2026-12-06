@@ -698,8 +698,9 @@ public class EntitySource extends ModuleDecompile {
             // write fade distances
             if (bsp.overlayFades != null && !bsp.overlayFades.isEmpty()) {
                 DOverlayFade of = bsp.overlayFades.get(overlayI);
-                writer.put("fademindist", of.fadeDistMinSq);
-                writer.put("fademaxdist", of.fadeDistMaxSq);
+                // the lump holds squared distances; vbsp squares the key values again
+                writer.put("fademindist", unsquareFadeDist(of.fadeDistMinSq));
+                writer.put("fademaxdist", unsquareFadeDist(of.fadeDistMaxSq));
             }
 
             // write system levels
@@ -765,6 +766,90 @@ public class EntitySource extends ModuleDecompile {
         }
     }
 
+    /** dface_t m_NumPrims bit that vbsp sets for sides listed by info_no_dynamic_shadow. */
+    private static final int FACE_NO_DYNAMIC_SHADOWS = 0x8000;
+
+    /** Side list length per info_no_dynamic_shadow entity, well below the vbsp key value limits. */
+    private static final int NO_DYNAMIC_SHADOW_SIDES_CHARS = 400;
+
+    /**
+     * Writes info_no_dynamic_shadow entities for the faces that carry the
+     * no-dynamic-shadows bit (vbsp MarkNoDynamicShadowSides). vbsp reads every
+     * such entity, so a long side list is split over several of them.
+     */
+    public void writeNoDynamicShadows() {
+        if (bsp.faces == null) {
+            return;
+        }
+        Set<Integer> sides = new TreeSet<>();
+        for (int faceI = 0; faceI < bsp.faces.size(); faceI++) {
+            DFace dFace = bsp.faces.get(faceI);
+            if ((dFace.numPrims & FACE_NO_DYNAMIC_SHADOWS) == 0) {
+                continue;
+            }
+            if (config.brushMode != BrushMode.BRUSHPLANES) {
+                int faceId = vmfmeta.getFaceUID(faceI);
+                if (faceId != -1) {
+                    sides.add(faceId);
+                }
+            } else if (dFace.dispInfo >= 0) {
+                sides.add(vmfmeta.getDispInfoUID(dFace.dispInfo));
+            } else if (dFace.origFace >= 0) {
+                for (int brushSideI : brushSideFaceMapper.getBrushSideIndices(dFace.origFace)) {
+                    int brushSideId = brushsrc.getBrushSideIDForIndex(brushSideI);
+                    if (brushSideId >= 0) {
+                        sides.add(brushSideId);
+                    }
+                }
+            }
+        }
+        if (sides.isEmpty()) {
+            return;
+        }
+        L.info("Writing info_no_dynamic_shadow for {} sides", sides.size());
+        StringBuilder list = new StringBuilder();
+        for (int side : sides) {
+            String id = Integer.toString(side);
+            if (list.length() > 0 && list.length() + 1 + id.length() > NO_DYNAMIC_SHADOW_SIDES_CHARS) {
+                writeNoDynamicShadowEntity(list.toString());
+                list.setLength(0);
+            }
+            if (list.length() > 0) {
+                list.append(' ');
+            }
+            list.append(id);
+        }
+        writeNoDynamicShadowEntity(list.toString());
+    }
+
+    private void writeNoDynamicShadowEntity(String sides) {
+        writer.start("entity");
+        writer.put("id", vmfmeta.getUID());
+        writer.put("classname", "info_no_dynamic_shadow");
+        writer.put("sides", sides);
+        writer.put("origin", "0 0 0");
+        writer.end("entity");
+    }
+
+    /**
+     * Inverse of vbsp overlay.cpp, which stores {@code d * d} in float when
+     * {@code d > 0} and {@code d} itself otherwise. Returns the float whose
+     * float square is exactly {@code squared}, when one exists next to the
+     * square root.
+     */
+    static float unsquareFadeDist(float squared) {
+        if (!(squared > 0)) {
+            return squared;
+        }
+        float root = (float) Math.sqrt(squared);
+        for (float candidate : new float[] {root, Math.nextDown(root), Math.nextUp(root)}) {
+            if (candidate * candidate == squared) {
+                return candidate;
+            }
+        }
+        return root;
+    }
+
     /**
      * Writes all prop_static entities
      */
@@ -786,7 +871,17 @@ public class EntitySource extends ModuleDecompile {
             writer.put("fademaxdist", pst4.fademax);
             writer.put("solid", pst4.solid);
             writer.put("model", bsp.staticPropName.get(pst4.propType));
-            writer.put("screenspacefade", pst4.hasScreenSpaceFadeInPixels());
+            if (bspFile.getAppId() == SourceAppId.PORTAL_2 && pst instanceof DStaticPropV9) {
+                // Portal 2 keeps these two flag bits and reads them from the FGD
+                // keys disableflashlight (bit 0x4) and drawinfastreflection (bit 0x20).
+                // It does not read screenspacefade. The bits occupy the same
+                // positions BSPSource already names NO_DRAW and SCREEN_SPACE_FADE.
+                // Other games still write screenspacefade.
+                writer.put("disableflashlight", pst4.flags.contains(StaticPropFlag.STATIC_PROP_NO_DRAW));
+                writer.put("drawinfastreflection", pst4.flags.contains(StaticPropFlag.STATIC_PROP_SCREEN_SPACE_FADE));
+            } else {
+                writer.put("screenspacefade", pst4.hasScreenSpaceFadeInPixels());
+            }
             writer.put("ignorenormals", pst4.hasIgnoreNormals());
             writer.put("disableselfshadowing", pst4.hasNoSelfShadowing());
             writer.put("disablevertexlighting", pst4.hasNoPerVertexLighting());
