@@ -40,4 +40,17 @@ class ExactPlaneTest {
         assertTrue(HammerPlane.matchesWritten(order[0], order[1], order[2], p, null, 8));
         assertFalse(HammerPlane.matchesWrittenExactly(order[0], order[1], order[2], p, null, 8));
     }
+
+    /** 0.001 is inside the old fixed 2e-3 slack and outside two ulps of 64. */
+    @Test
+    void oneThousandthIsLooseButNotExact() {
+        DPlane p = plane(0, 0, 1, 64.001f);
+        Vector3d a = new Vector3d(0, 0, 64);
+        Vector3d b = new Vector3d(0, 128, 64);
+        Vector3d c = new Vector3d(128, 0, 64);
+        Vector3d[] order = HammerPlane.matchesWritten(c, b, a, p, null, 8)
+                ? new Vector3d[] {c, b, a} : new Vector3d[] {a, b, c};
+        assertTrue(HammerPlane.matchesWritten(order[0], order[1], order[2], p, null, 8));
+        assertFalse(HammerPlane.matchesWrittenExactly(order[0], order[1], order[2], p, null, 8));
+    }
 }
