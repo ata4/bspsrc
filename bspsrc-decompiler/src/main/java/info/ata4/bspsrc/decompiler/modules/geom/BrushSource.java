@@ -336,14 +336,18 @@ public class BrushSource extends ModuleDecompile {
                     }
                 }
                 if (planeSource == null) {
-                    HammerPlane.Choice basis = HammerPlane.chooseChoice(wind, storedPlane);
-                    if (basis != null && basis.source() == HammerPlane.PlaneSource.BASIS
-                            && acceptTriple(basis.points()[0], basis.points()[1], basis.points()[2], wind, storedPlane, origin, angles, decimals)) {
-                        p0 = place(basis.points()[0], origin, angles);
-                        p1 = place(basis.points()[1], origin, angles);
-                        p2 = place(basis.points()[2], origin, angles);
-                        placed = place(wind, origin, angles);
-                        planeSource = HammerPlane.PlaneSource.BASIS;
+                    // Every winding triple failed the text gate, so the basis is
+                    // tried even when a vertex triple passed the snap before
+                    // formatting. Longer edges come later and lose less to float32.
+                    for (Vector3d[] basis : HammerPlane.basisCandidates(wind, storedPlane)) {
+                        if (acceptTriple(basis[0], basis[1], basis[2], wind, storedPlane, origin, angles, decimals)) {
+                            p0 = place(basis[0], origin, angles);
+                            p1 = place(basis[1], origin, angles);
+                            p2 = place(basis[2], origin, angles);
+                            placed = place(wind, origin, angles);
+                            planeSource = HammerPlane.PlaneSource.BASIS;
+                            break;
+                        }
                     }
                 }
 
