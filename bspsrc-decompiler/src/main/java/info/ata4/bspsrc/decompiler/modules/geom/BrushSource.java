@@ -264,21 +264,6 @@ public class BrushSource extends ModuleDecompile {
             try {
                 Winding wind = windingFactory.fromSide(bsp, brush, brushSide).removeDegenerated();
 
-                // skip sides with no vertices
-                if (wind.isEmpty()) {
-                    throw new BrushSideException("no vertices");
-                }
-
-                // skip sides with too few vertices
-                if (wind.size() < 3) {
-                    throw new BrushSideException("less than 3 vertices");
-                }
-
-                // skip sides that are way too big
-                if (windingFactory.isHuge(wind)) {
-                    throw new BrushSideException("too big");
-                }
-
                 DPlane storedPlane;
                 try {
                     storedPlane = bsp.planes.get(brushSide.pnum);
@@ -287,6 +272,27 @@ public class BrushSource extends ModuleDecompile {
                 }
                 if (storedPlane == null || storedPlane.normal == null) {
                     throw new BrushSideException("missing plane");
+                }
+
+                // Snapped planes of a fan can clip an authored side away. vbsp
+                // still emits that side. An axial collapse is the zero-area cap,
+                // and those stay omitted. A recovered side is written only when
+                // the text gate accepts it.
+                boolean recovered = false;
+                if (wind.size() < 3) {
+                    if (HammerPlane.isAxial(storedPlane)) {
+                        throw new BrushSideException(wind.isEmpty() ? "no vertices" : "less than 3 vertices");
+                    }
+                    Vector3d[] constructed = HammerPlane.basisOnPlane(storedPlane);
+                    if (constructed == null) {
+                        throw new BrushSideException(wind.isEmpty() ? "no vertices" : "less than 3 vertices");
+                    }
+                    wind = new Winding(constructed);
+                    recovered = true;
+                }
+
+                if (windingFactory.isHuge(wind)) {
+                    throw new BrushSideException("too big");
                 }
 
                 // A zero-area axial side is the empty bounds cap. An authored axial face keeps its area.
@@ -332,6 +338,10 @@ public class BrushSource extends ModuleDecompile {
                         placed = place(wind, origin, angles);
                         planeSource = HammerPlane.PlaneSource.BASIS;
                     }
+                }
+
+                if (planeSource == null && recovered) {
+                    throw new BrushSideException("collapsed side did not pass the text gate");
                 }
 
                 if (planeSource == null) {

@@ -476,6 +476,55 @@ public final class HammerPlane {
     }
 
     /**
+     * Triangle on {@code plane} when clipping left no polygon. vbsp still emits
+     * that brush side. The edge is {@link #MIN_BASIS_EDGE}. Points stay inside
+     * {@link #MAX_COORD}. Returns null when the triangle does not snap back to
+     * {@code plane}.
+     */
+    public static Vector3d[] basisOnPlane(DPlane plane) {
+        if (plane == null || plane.normal == null) {
+            return null;
+        }
+        Vector3d normal = plane.normal.toDouble();
+        if (normal.length() < 1e-12) {
+            return null;
+        }
+        normal = normal.normalize();
+        Vector3d anchor = normal.scalar(plane.dist);
+        Vector3d fallback = Math.abs(normal.z()) < 0.9 ? Vector3d.BASE_VECTOR_Z : Vector3d.BASE_VECTOR_X;
+        Vector3d u = normal.cross(fallback);
+        if (u.length() < 1e-8) {
+            u = normal.cross(Vector3d.BASE_VECTOR_Y);
+        }
+        if (u.length() < 1e-8) {
+            return null;
+        }
+        u = u.normalize();
+        Vector3d v = normal.cross(u).normalize();
+
+        double scale = Math.min(MIN_BASIS_EDGE, fitScale(anchor, u));
+        scale = Math.min(scale, fitScale(anchor, v));
+        if (!(scale >= 1)) {
+            return null;
+        }
+
+        Vector3d[] rounded = {
+                roundVertex(anchor.add(u.scalar(scale))),
+                roundVertex(anchor),
+                roundVertex(anchor.add(v.scalar(scale)))
+        };
+        if (matches(snapPlane(rounded[0], rounded[1], rounded[2]), plane)) {
+            return rounded;
+        }
+        Vector3d[] raw = {
+                anchor.add(u.scalar(scale)),
+                anchor,
+                anchor.add(v.scalar(scale))
+        };
+        return matches(snapPlane(raw[0], raw[1], raw[2]), plane) ? raw : null;
+    }
+
+    /**
      * Triangle on {@code plane}, large enough that float32 {@code PlaneFromPoints}
      * still sees the stored normal. The edge is the winding's longest span, and
      * at least {@link #MIN_BASIS_EDGE}. Points stay inside {@link #MAX_COORD}.
