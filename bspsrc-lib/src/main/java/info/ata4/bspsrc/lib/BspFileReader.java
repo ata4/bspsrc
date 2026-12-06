@@ -70,6 +70,7 @@ public class BspFileReader {
         loadVertices();
         loadEdges();
         loadFaces();
+        loadFaceIds();
         loadOriginalFaces();
         loadModels();
         loadSurfaceEdges();
@@ -208,6 +209,31 @@ public class BspFileReader {
 
         bspData.faces = readDStructChunksLump(faceLumpType, this::faceDStructSupplier);
         L.debug(String.format("%d faces", bspData.faces.size()));
+    }
+
+    /**
+     * Hammer side id of each emitted face, truncated to 16 bits
+     * ({@code dfaceid_t.hammerfaceid}). The lump is parallel to the face lump
+     * that was loaded. A different length is ignored.
+     */
+    public void loadFaceIds() {
+        if (bspData.faceIds != null) {
+            return;
+        }
+
+        loadFaces();
+        List<Integer> ids = readLump(LumpType.LUMP_FACEIDS, new UShortChunksLumpReader());
+        if (ids.size() != bspData.faces.size()) {
+            if (!ids.isEmpty()) {
+                L.warn(String.format(
+                        "LUMP_FACEIDS has %d entries for %d faces; ignoring",
+                        ids.size(), bspData.faces.size()));
+            }
+            bspData.faceIds = List.of();
+            return;
+        }
+        bspData.faceIds = ids;
+        L.debug(String.format("%d face ids", ids.size()));
     }
 
     public void loadOriginalFaces() {
