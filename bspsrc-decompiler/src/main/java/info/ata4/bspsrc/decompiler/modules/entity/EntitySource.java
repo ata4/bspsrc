@@ -752,6 +752,71 @@ public class EntitySource extends ModuleDecompile {
         }
     }
 
+    /** dface_t m_NumPrims bit that vbsp sets for sides listed by info_no_dynamic_shadow. */
+    private static final int FACE_NO_DYNAMIC_SHADOWS = 0x8000;
+
+    /** Side list length per info_no_dynamic_shadow entity, well below the vbsp key value limits. */
+    private static final int NO_DYNAMIC_SHADOW_SIDES_CHARS = 400;
+
+    /**
+     * Writes info_no_dynamic_shadow entities for the faces that carry the
+     * no-dynamic-shadows bit (vbsp MarkNoDynamicShadowSides). vbsp reads every
+     * such entity, so a long side list is split over several of them.
+     */
+    public void writeNoDynamicShadows() {
+        if (bsp.faces == null) {
+            return;
+        }
+        Set<Integer> sides = new TreeSet<>();
+        for (int faceI = 0; faceI < bsp.faces.size(); faceI++) {
+            DFace dFace = bsp.faces.get(faceI);
+            if ((dFace.numPrims & FACE_NO_DYNAMIC_SHADOWS) == 0) {
+                continue;
+            }
+            if (config.brushMode != BrushMode.BRUSHPLANES) {
+                int faceId = vmfmeta.getFaceUID(faceI);
+                if (faceId != -1) {
+                    sides.add(faceId);
+                }
+            } else if (dFace.dispInfo >= 0) {
+                sides.add(vmfmeta.getDispInfoUID(dFace.dispInfo));
+            } else if (dFace.origFace >= 0) {
+                for (int brushSideI : brushSideFaceMapper.getBrushSideIndices(dFace.origFace)) {
+                    int brushSideId = brushsrc.getBrushSideIDForIndex(brushSideI);
+                    if (brushSideId >= 0) {
+                        sides.add(brushSideId);
+                    }
+                }
+            }
+        }
+        if (sides.isEmpty()) {
+            return;
+        }
+        L.info("Writing info_no_dynamic_shadow for {} sides", sides.size());
+        StringBuilder list = new StringBuilder();
+        for (int side : sides) {
+            String id = Integer.toString(side);
+            if (list.length() > 0 && list.length() + 1 + id.length() > NO_DYNAMIC_SHADOW_SIDES_CHARS) {
+                writeNoDynamicShadowEntity(list.toString());
+                list.setLength(0);
+            }
+            if (list.length() > 0) {
+                list.append(' ');
+            }
+            list.append(id);
+        }
+        writeNoDynamicShadowEntity(list.toString());
+    }
+
+    private void writeNoDynamicShadowEntity(String sides) {
+        writer.start("entity");
+        writer.put("id", vmfmeta.getUID());
+        writer.put("classname", "info_no_dynamic_shadow");
+        writer.put("sides", sides);
+        writer.put("origin", "0 0 0");
+        writer.end("entity");
+    }
+
     /**
      * Writes all prop_static entities
      */

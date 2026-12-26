@@ -181,6 +181,8 @@ public class BspDecompiler extends ModuleDecompile {
                 entsrc.writeOverlays();
             }
 
+            entsrc.writeNoDynamicShadows();
+
             if (config.writeStaticProps) {
                 entsrc.writeStaticProps();
             }
