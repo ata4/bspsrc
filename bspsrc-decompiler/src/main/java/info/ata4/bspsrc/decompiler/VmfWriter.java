@@ -12,6 +12,7 @@ package info.ata4.bspsrc.decompiler;
 
 import info.ata4.bspsrc.decompiler.modules.texture.Texture;
 import info.ata4.bspsrc.decompiler.modules.texture.TextureAxis;
+import info.ata4.bspsrc.decompiler.modules.texture.TextureAxisText;
 import info.ata4.bspsrc.lib.entity.Entity;
 import info.ata4.bspsrc.lib.entity.KeyValue;
 import info.ata4.bspsrc.lib.vector.Vector3d;
@@ -156,8 +157,16 @@ public class VmfWriter implements Closeable {
 
     public void put(Texture tex) {
         put("material", tex.texture);
-        put("uaxis", tex.u);
-        put("vaxis", tex.v);
+        if (tex.uText != null) {
+            put("uaxis", tex.uText);
+        } else {
+            put("uaxis", tex.u);
+        }
+        if (tex.vText != null) {
+            put("vaxis", tex.vText);
+        } else {
+            put("vaxis", tex.v);
+        }
         put("lightmapscale", tex.lmscale);
     }
 
@@ -193,28 +202,18 @@ public class VmfWriter implements Closeable {
     }
 
     private String formatTextureAxis(TextureAxis tx) {
-        StringBuilder sb = new StringBuilder();
-        sb.append('[');
-
-        if (!tx.axis.isValid()) {
+        if (tx.axis != null && !tx.axis.isValid()) {
             L.warn("Invalid vector: {}", tx.axis);
-            sb.append("0 0 0 ");
-        } else {
-            sb.append(formatFloat(tx.axis.x(), doubleScaleTextureAxes)).append(' ');
-            sb.append(formatFloat(tx.axis.y(), doubleScaleTextureAxes)).append(' ');
-            sb.append(formatFloat(tx.axis.z(), doubleScaleTextureAxes)).append(' ');
         }
-
-        sb.append(tx.shift);
-        sb.append("] ");
-        sb.append(formatFloat(tx.tw, doubleScaleTextureScale));
-
-        return sb.toString();
+        return TextureAxisText.format(tx, doubleScaleTextureAxes, doubleScaleTextureScale);
     }
 
     private static final ThreadLocal<Map<Integer, DecimalFormat>> FORMATTERS = ThreadLocal.withInitial(HashMap::new);
     private static DecimalFormat createFormatter(int decimalPlaces) {
-        return new DecimalFormat("0." + "#".repeat(decimalPlaces), new DecimalFormatSymbols(Locale.ENGLISH));
+        var format = new DecimalFormat("0." + "#".repeat(decimalPlaces), new DecimalFormatSymbols(Locale.ENGLISH));
+        // Shifts can be larger than 999. A grouping comma would make the VMF unreadable.
+        format.setGroupingUsed(false);
+        return format;
     }
 
     private String formatFloat(double f, int decimalPlaces) {
