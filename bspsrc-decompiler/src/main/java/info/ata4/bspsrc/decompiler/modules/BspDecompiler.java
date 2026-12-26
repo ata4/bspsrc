@@ -111,6 +111,8 @@ public class BspDecompiler extends ModuleDecompile {
         if (config.writeCameras) {
             vmfmeta.writeCameras();
         }
+
+        L.info("plane_exact exact={} loose={}", brushsrc.getPlaneExact(), brushsrc.getPlaneLoose());
     }
 
     private void checkProtection() {
