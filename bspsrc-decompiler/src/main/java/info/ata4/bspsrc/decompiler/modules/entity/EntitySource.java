@@ -480,57 +480,62 @@ public class EntitySource extends ModuleDecompile {
     public void writeDetails() {
         L.info("Writing func_details");
 
-        Set<DBrush> funcDetailBrushes = bsp.brushes.stream()
-                .filter(brushsrc::isFuncDetail)
-                .filter(dBrush -> !bspprot.isProtectedBrush(dBrush))
-                .collect(Collectors.toSet());
-
-        Set<Set<DBrush>> funcDetailBrushGroups;
-
-        if (config.detailMerge) {
-            int newGroupId = 0;
-            Map<DBrush, Integer> brushGroups = new HashMap<>();
-            for (DBrush funcDetailBrush : funcDetailBrushes) {
-                AABB bounds = brushBounds.getBounds(bsp, funcDetailBrush);
-                AABB extendedBounds = bounds.expand(config.detailMergeThresh);
-
-                // get all ids of groups that touch this brush
-                Set<Integer> intersectingGroupIds = new HashSet<>();
-                brushGroups.forEach((dBrush, groupId) -> {
-                    if (!intersectingGroupIds.contains(groupId)) {
-                        AABB otherBrushBounds = brushBounds.getBounds(bsp, dBrush);
-                        if (extendedBounds.intersectsWith(otherBrushBounds)) {
-                            intersectingGroupIds.add(groupId);
-                        }
-                    }
-                });
-
-                if (!intersectingGroupIds.isEmpty()) {
-                    int finalNewGroupId = newGroupId;
-                    brushGroups.replaceAll((dBrush, groupId) -> {
-                        return intersectingGroupIds.contains(groupId) ? finalNewGroupId : groupId;
-                    });
-                }
-                brushGroups.put(funcDetailBrush, newGroupId++);
+        // Brush index order. vbsp appends each func_detail entity's brushes to
+        // the world in entity order (map.cpp MoveBrushesToWorld) and creates
+        // planes and bevels in parse order, so the BSP brush order is the
+        // closest record of the source order. DBrush has identity hashing; a
+        // HashSet here made the order change from run to run.
+        List<Integer> funcDetailBrushes = new ArrayList<>();
+        for (int i = 0; i < bsp.brushes.size(); i++) {
+            DBrush dBrush = bsp.brushes.get(i);
+            if (brushsrc.isFuncDetail(dBrush) && !bspprot.isProtectedBrush(dBrush)) {
+                funcDetailBrushes.add(i);
             }
-
-            Map<Integer, Set<DBrush>> inverseBrushGroups = new HashMap<>();
-            brushGroups.forEach((dBrush, groupId) -> inverseBrushGroups.computeIfAbsent(groupId, HashSet::new).add(dBrush));
-            funcDetailBrushGroups = new HashSet<>(inverseBrushGroups.values());
-        } else {
-            funcDetailBrushGroups = funcDetailBrushes.stream()
-                    .map(Collections::singleton)
-                    .collect(Collectors.toSet());
         }
 
-        for (Set<DBrush> funcDetailBrushGroup : funcDetailBrushGroups) {
+        List<List<Integer>> funcDetailBrushGroups = new ArrayList<>();
+
+        if (config.detailMerge) {
+            // Connected components of the expanded-bounds overlap graph.
+            int count = funcDetailBrushes.size();
+            int[] parent = new int[count];
+            for (int i = 0; i < count; i++) {
+                parent[i] = i;
+            }
+            List<AABB> expanded = new ArrayList<>(count);
+            for (int index : funcDetailBrushes) {
+                expanded.add(brushBounds.getBounds(bsp, bsp.brushes.get(index)).expand(config.detailMergeThresh));
+            }
+            for (int i = 0; i < count; i++) {
+                AABB bounds = brushBounds.getBounds(bsp, bsp.brushes.get(funcDetailBrushes.get(i)));
+                for (int j = 0; j < i; j++) {
+                    if (expanded.get(i).intersectsWith(brushBounds.getBounds(bsp, bsp.brushes.get(funcDetailBrushes.get(j))))
+                            || expanded.get(j).intersectsWith(bounds)) {
+                        int a = find(parent, i);
+                        int b = find(parent, j);
+                        if (a != b) {
+                            parent[Math.max(a, b)] = Math.min(a, b);
+                        }
+                    }
+                }
+            }
+            Map<Integer, List<Integer>> byRoot = new TreeMap<>();
+            for (int i = 0; i < count; i++) {
+                byRoot.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(funcDetailBrushes.get(i));
+            }
+            funcDetailBrushGroups.addAll(byRoot.values());
+        } else {
+            for (int index : funcDetailBrushes) {
+                funcDetailBrushGroups.add(List.of(index));
+            }
+        }
+
+        for (List<Integer> funcDetailBrushGroup : funcDetailBrushGroups) {
             writer.start("entity");
             writer.put("id", vmfmeta.getUID());
             writer.put("classname", "func_detail");
 
-            funcDetailBrushGroup.stream()
-                    .map(bsp.brushes::indexOf)
-                    .forEach(brushsrc::writeBrush);
+            funcDetailBrushGroup.forEach(brushsrc::writeBrush);
 
             writer.end("entity");
         }
@@ -551,6 +556,14 @@ public class EntitySource extends ModuleDecompile {
 
             writer.end("entity");
         }
+    }
+
+    private static int find(int[] parent, int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
     }
     
     public void writeVisClusters() {
