@@ -111,6 +111,10 @@ public class BspDecompiler extends ModuleDecompile {
         if (config.writeCameras) {
             vmfmeta.writeCameras();
         }
+
+        L.info("face_ids restored={}", vmfmeta.getStoredIdsUsed());
+        L.info("uv_invalid sides={}", brushsrc.getUvInvalidSides());
+        L.info("plane_exact exact={} loose={}", brushsrc.getPlaneExact(), brushsrc.getPlaneLoose());
     }
 
     private void checkProtection() {
@@ -176,6 +180,8 @@ public class BspDecompiler extends ModuleDecompile {
             if (config.writeOverlays) {
                 entsrc.writeOverlays();
             }
+
+            entsrc.writeNoDynamicShadows();
 
             if (config.writeStaticProps) {
                 entsrc.writeStaticProps();

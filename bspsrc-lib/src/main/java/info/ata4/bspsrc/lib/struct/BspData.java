@@ -37,6 +37,8 @@ public class BspData {
     public List<? extends DDispMultiBlend> dispmultiblend;
     public List<? extends DEdge> edges;
     public List<? extends DFace> faces;
+    /** Unsigned side ids, one per {@link #faces} entry. Empty when the lump is absent or the wrong length. */
+    public List<Integer> faceIds;
     public List<? extends DFace> origFaces;
     public List<? extends DLeaf> leaves;
     public List<? extends DModel> models;

@@ -752,6 +752,71 @@ public class EntitySource extends ModuleDecompile {
         }
     }
 
+    /** dface_t m_NumPrims bit that vbsp sets for sides listed by info_no_dynamic_shadow. */
+    private static final int FACE_NO_DYNAMIC_SHADOWS = 0x8000;
+
+    /** Side list length per info_no_dynamic_shadow entity, well below the vbsp key value limits. */
+    private static final int NO_DYNAMIC_SHADOW_SIDES_CHARS = 400;
+
+    /**
+     * Writes info_no_dynamic_shadow entities for the faces that carry the
+     * no-dynamic-shadows bit (vbsp MarkNoDynamicShadowSides). vbsp reads every
+     * such entity, so a long side list is split over several of them.
+     */
+    public void writeNoDynamicShadows() {
+        if (bsp.faces == null) {
+            return;
+        }
+        Set<Integer> sides = new TreeSet<>();
+        for (int faceI = 0; faceI < bsp.faces.size(); faceI++) {
+            DFace dFace = bsp.faces.get(faceI);
+            if ((dFace.numPrims & FACE_NO_DYNAMIC_SHADOWS) == 0) {
+                continue;
+            }
+            if (config.brushMode != BrushMode.BRUSHPLANES) {
+                int faceId = vmfmeta.getFaceUID(faceI);
+                if (faceId != -1) {
+                    sides.add(faceId);
+                }
+            } else if (dFace.dispInfo >= 0) {
+                sides.add(vmfmeta.getDispInfoUID(dFace.dispInfo));
+            } else if (dFace.origFace >= 0) {
+                for (int brushSideI : brushSideFaceMapper.getBrushSideIndices(dFace.origFace)) {
+                    int brushSideId = brushsrc.getBrushSideIDForIndex(brushSideI);
+                    if (brushSideId >= 0) {
+                        sides.add(brushSideId);
+                    }
+                }
+            }
+        }
+        if (sides.isEmpty()) {
+            return;
+        }
+        L.info("Writing info_no_dynamic_shadow for {} sides", sides.size());
+        StringBuilder list = new StringBuilder();
+        for (int side : sides) {
+            String id = Integer.toString(side);
+            if (list.length() > 0 && list.length() + 1 + id.length() > NO_DYNAMIC_SHADOW_SIDES_CHARS) {
+                writeNoDynamicShadowEntity(list.toString());
+                list.setLength(0);
+            }
+            if (list.length() > 0) {
+                list.append(' ');
+            }
+            list.append(id);
+        }
+        writeNoDynamicShadowEntity(list.toString());
+    }
+
+    private void writeNoDynamicShadowEntity(String sides) {
+        writer.start("entity");
+        writer.put("id", vmfmeta.getUID());
+        writer.put("classname", "info_no_dynamic_shadow");
+        writer.put("sides", sides);
+        writer.put("origin", "0 0 0");
+        writer.end("entity");
+    }
+
     /**
      * Writes all prop_static entities
      */
@@ -887,8 +952,17 @@ public class EntitySource extends ModuleDecompile {
     /**
      * Writes all env_cubemap entities
      */
+    private static final int MAX_SIDES_VALUE_LENGTH = 511;
+    private int cubemapSidesWritten;
+    private int cubemapSidesDropped;
+
     public void writeCubemaps() {
         L.info("Writing env_cubemaps");
+
+        // side lists that did not fit, written after all samples (see below)
+        List<int[]> overflowOrigins = new ArrayList<>();
+        List<Integer> overflowSizes = new ArrayList<>();
+        List<String> overflowSides = new ArrayList<>();
 
         for (int i = 0; i < bsp.cubemaps.size(); i++) {
             DCubemapSample cm = bsp.cubemaps.get(i);
@@ -899,26 +973,59 @@ public class EntitySource extends ModuleDecompile {
             writer.put("origin", cm.origin[0], cm.origin[1], cm.origin[2]);
             writer.put("cubemapsize", cm.size);
 
-            // FIXME: results are too bad, find a better way
             Set<Integer> sideList = texsrc.getBrushSidesForCubemap(i);
 
-            if (sideList != null) {
-                int cmSides = sideList.size();
-
-                if (cmSides > config.maxCubemapSides) {
-                    L.trace("Cubemap {} has too many sides: {}", i, sideList);
+            // The list holds only sides vbsp would not assign to this cubemap
+            // by itself (TextureSource.addBrushSideID). Hammer keeps a value of
+            // at most 511 characters (KEYVALUE_MAX_VALUE_LENGTH 512,
+            // fgdlib/wckeyvalues.h) and vbsp's chunk reader 1023
+            // (chunkfile.h); a longer value hung vbsp on load. The rest goes
+            // to extra env_cubemaps at the same origin: vbsp names patched
+            // materials after the origin only (cubemap.cpp GeneratePatchedName),
+            // so those sides get the same material. Each extra entity adds one
+            // duplicate sample to the cubemap lump; a tie in
+            // Cubemap_FindClosestCubemap keeps the first, so the default
+            // assignment of other sides does not change.
+            if (sideList != null && !sideList.isEmpty()) {
+                List<String> chunks = new ArrayList<>();
+                var text = new StringBuilder();
+                for (int side : new TreeSet<>(sideList)) {
+                    String token = String.valueOf(side);
+                    int extra = (text.length() == 0 ? 0 : 1) + token.length();
+                    if (text.length() > 0 && text.length() + extra > MAX_SIDES_VALUE_LENGTH) {
+                        chunks.add(text.toString());
+                        text.setLength(0);
+                    }
+                    if (text.length() > 0) {
+                        text.append(' ');
+                    }
+                    text.append(token);
                 }
-
-                // write list of brush sides that use this cubemap
-                if (cmSides > 0 && cmSides < config.maxCubemapSides) {
-                    writer.put("sides", sideList.stream()
-                        .map(String::valueOf)
-                        .collect(Collectors.joining(" ")));
+                chunks.add(text.toString());
+                cubemapSidesWritten += sideList.size();
+                writer.put("sides", chunks.get(0));
+                for (int c = 1; c < chunks.size(); c++) {
+                    overflowOrigins.add(cm.origin);
+                    overflowSizes.add((int) cm.size);
+                    overflowSides.add(chunks.get(c));
                 }
             }
 
             writer.end("entity");
         }
+
+        for (int i = 0; i < overflowSides.size(); i++) {
+            int[] origin = overflowOrigins.get(i);
+            writer.start("entity");
+            writer.put("id", vmfmeta.getUID());
+            writer.put("classname", "env_cubemap");
+            writer.put("origin", origin[0], origin[1], origin[2]);
+            writer.put("cubemapsize", overflowSizes.get(i));
+            writer.put("sides", overflowSides.get(i));
+            writer.end("entity");
+        }
+        L.info("cubemap_sides written={} dropped={} overflow_entities={}",
+                cubemapSidesWritten, cubemapSidesDropped, overflowSides.size());
     }
 
     /**
