@@ -698,8 +698,9 @@ public class EntitySource extends ModuleDecompile {
             // write fade distances
             if (bsp.overlayFades != null && !bsp.overlayFades.isEmpty()) {
                 DOverlayFade of = bsp.overlayFades.get(overlayI);
-                writer.put("fademindist", of.fadeDistMinSq);
-                writer.put("fademaxdist", of.fadeDistMaxSq);
+                // the lump holds squared distances; vbsp squares the key values again
+                writer.put("fademindist", unsquareFadeDist(of.fadeDistMinSq));
+                writer.put("fademaxdist", unsquareFadeDist(of.fadeDistMaxSq));
             }
 
             // write system levels
@@ -766,6 +767,25 @@ public class EntitySource extends ModuleDecompile {
     }
 
     /**
+     * Inverse of vbsp overlay.cpp, which stores {@code d * d} in float when
+     * {@code d > 0} and {@code d} itself otherwise. Returns the float whose
+     * float square is exactly {@code squared}, when one exists next to the
+     * square root.
+     */
+    static float unsquareFadeDist(float squared) {
+        if (!(squared > 0)) {
+            return squared;
+        }
+        float root = (float) Math.sqrt(squared);
+        for (float candidate : new float[] {root, Math.nextDown(root), Math.nextUp(root)}) {
+            if (candidate * candidate == squared) {
+                return candidate;
+            }
+        }
+        return root;
+    }
+
+    /**
      * Writes all prop_static entities
      */
     public void writeStaticProps() {
@@ -786,7 +806,17 @@ public class EntitySource extends ModuleDecompile {
             writer.put("fademaxdist", pst4.fademax);
             writer.put("solid", pst4.solid);
             writer.put("model", bsp.staticPropName.get(pst4.propType));
-            writer.put("screenspacefade", pst4.hasScreenSpaceFadeInPixels());
+            if (bspFile.getAppId() == SourceAppId.PORTAL_2 && pst instanceof DStaticPropV9) {
+                // Portal 2 keeps these two flag bits and reads them from the FGD
+                // keys disableflashlight (bit 0x4) and drawinfastreflection (bit 0x20).
+                // It does not read screenspacefade. The bits occupy the same
+                // positions BSPSource already names NO_DRAW and SCREEN_SPACE_FADE.
+                // Other games still write screenspacefade.
+                writer.put("disableflashlight", pst4.flags.contains(StaticPropFlag.STATIC_PROP_NO_DRAW));
+                writer.put("drawinfastreflection", pst4.flags.contains(StaticPropFlag.STATIC_PROP_SCREEN_SPACE_FADE));
+            } else {
+                writer.put("screenspacefade", pst4.hasScreenSpaceFadeInPixels());
+            }
             writer.put("ignorenormals", pst4.hasIgnoreNormals());
             writer.put("disableselfshadowing", pst4.hasNoSelfShadowing());
             writer.put("disablevertexlighting", pst4.hasNoPerVertexLighting());
